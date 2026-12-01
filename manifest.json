@@ -1,0 +1,10 @@
+{
+	"id": "image-studio",
+	"name": "Image Studio",
+	"version": "1.4.0",
+	"minAppVersion": "1.4.0",
+	"description": "Notion-style images: drag to resize, set a proportional size, align left, center or right, wrap text around images, add captions, place images side by side and view them full size. Notes stay plain Markdown.",
+	"author": "pupu31415926-ux",
+	"authorUrl": "https://github.com/pupu31415926-ux",
+	"isDesktopOnly": false
+}

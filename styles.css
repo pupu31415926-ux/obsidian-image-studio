@@ -1,0 +1,397 @@
+/* ───────────── Image Studio ───────────── */
+
+/*
+ * Layout classes, set by the plugin from each image's link (![[img.png|center|caption|420]]).
+ *
+ * The "host" is the box around the picture: Obsidian's .image-embed (Live Preview:
+ * div.image-embed > div.image-wrapper > img; Reading view: span.image-embed > img), or the
+ * plugin's own .nis-figure around a bare <img> in Reading view.
+ *
+ * `:not(#nis)` adds ID-level specificity, so these rules win over Obsidian ≥ 1.12.4's
+ * `.markdown-source-view.mod-cm6 .cm-content > * { margin: 0 !important }` and ordinary theme
+ * rules. A theme or snippet can still override them with a selector of its own that includes an ID.
+ */
+body {
+	--nis-row-gap: 12px;
+	--nis-wrap-gap: 1.2em;
+}
+
+/* Host shrink-wrapped around the image, so it can be moved and its caption matches its width */
+.nis-host:not(#nis) {
+	display: block !important;
+	width: fit-content;
+	max-width: 100%;
+	position: relative;
+}
+.nis-host > img.nis-img {
+	display: block;
+}
+/* No container (Live Preview external image): the <img> itself is moved */
+.nis-img-host:not(#nis) {
+	display: block !important;
+}
+
+/* Image alone on its line: left / center / right, never beside a floated image */
+.nis-block:not(#nis),
+.nis-clear:not(#nis) {
+	clear: both;
+}
+.nis-block.nis-align-left:not(#nis) {
+	margin-left: 0 !important;
+	margin-right: auto !important;
+}
+.nis-block.nis-align-center:not(#nis) {
+	margin-left: auto !important;
+	margin-right: auto !important;
+}
+.nis-block.nis-align-right:not(#nis) {
+	margin-left: auto !important;
+	margin-right: 0 !important;
+}
+
+/* Text wrap: the image floats and the following text flows beside it */
+.nis-align-wrap-left:not(#nis),
+.nis-align-wrap-right:not(#nis) {
+	display: block !important;
+	max-width: 100%;
+	margin-top: 4px !important;
+	margin-bottom: 8px !important;
+}
+.nis-align-wrap-left:not(#nis) {
+	float: left;
+	margin-left: 0 !important;
+	margin-right: var(--nis-wrap-gap) !important;
+}
+.nis-align-wrap-right:not(#nis) {
+	float: right;
+	margin-left: var(--nis-wrap-gap) !important;
+	margin-right: 0 !important;
+}
+
+/* Side by side: several images on one line */
+.nis-row-item:not(#nis) {
+	display: inline-block !important;
+	vertical-align: top;
+	max-width: 100%;
+	margin: 0 var(--nis-row-gap) 8px 0 !important;
+}
+.nis-row-item.nis-row-last:not(#nis) {
+	margin-right: 0 !important;
+}
+/* A line holding only the row is a flex row: exact widths, items shrink instead of wrapping */
+.nis-row-item.nis-row-flex:not(#nis) {
+	display: block !important;
+	flex: 0 1 auto;
+	min-width: 0;
+}
+.markdown-rendered :has(> .nis-row-flex),
+.cm-content :has(> .nis-row-flex) {
+	display: flex !important;
+	flex-wrap: nowrap;
+	align-items: flex-start;
+	clear: both; /* start below a wrapped (floated) image, like single image blocks */
+}
+.nis-row-item .image-wrapper {
+	max-width: 100%;
+}
+.nis-row-item img.nis-img {
+	max-width: 100% !important;
+	height: auto;
+}
+.markdown-rendered :has(> .nis-row-center),
+.cm-content :has(> .nis-row-center) {
+	text-align: center !important;
+	justify-content: center !important;
+}
+.markdown-rendered :has(> .nis-row-right),
+.cm-content :has(> .nis-row-right) {
+	text-align: right !important;
+	justify-content: flex-end !important;
+}
+.markdown-rendered :has(> .nis-row-left),
+.cm-content :has(> .nis-row-left) {
+	text-align: left !important;
+	justify-content: flex-start !important;
+}
+
+/* In Reading view an image on its own line shares a <p> with neighbouring lines: drop the
+   line break right after it, or it would leave an empty line below the image. */
+.nis-block + br {
+	display: none;
+}
+
+/* While dragging a resize handle */
+img.nis-dragging-img:not(#nis) {
+	height: auto;
+	max-width: none !important;
+}
+
+/* Captions: directly under the image, exactly as wide as the image, centered.
+   width:0 + min-width:100% keeps long captions from widening the box beyond the image. */
+.nis-caption:not(#nis) {
+	display: block !important;
+	box-sizing: border-box;
+	width: 0 !important;
+	min-width: 100% !important;
+	margin: 6px 0 2px;
+	padding: 0 4px;
+	font-size: var(--font-smaller, 0.875em);
+	line-height: 1.45;
+	color: var(--text-muted);
+	text-align: center !important;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	text-indent: 0;
+	cursor: pointer;
+	position: static;
+}
+/* If Obsidian's resize corner sits directly in the host (not in .image-wrapper), keep it on the image. */
+.nis-has-caption > .image-resize-corner {
+	bottom: var(--nis-cap-h, 0px) !important;
+}
+
+.nis-hidden:not(#nis) {
+	display: none !important;
+}
+
+/* Hover layer */
+.nis-overlay {
+	position: fixed;
+	z-index: var(--layer-popover, 30);
+	pointer-events: none;
+	border-radius: var(--radius-s, 4px);
+}
+
+.nis-handle {
+	position: absolute;
+	width: 6px;
+	border-radius: 999px;
+	background: rgba(15, 15, 15, 0.62);
+	border: 1px solid rgba(255, 255, 255, 0.9);
+	box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.2), 0 1px 4px rgba(0, 0, 0, 0.25);
+	cursor: col-resize;
+	pointer-events: auto;
+	opacity: 0;
+	animation: nis-fade-in 120ms ease-out 40ms forwards;
+	touch-action: none;
+}
+/* Wider invisible hit area */
+.nis-handle::before {
+	content: "";
+	position: absolute;
+	inset: -6px -9px;
+}
+.nis-handle:hover,
+.nis-handle.is-active {
+	background: rgba(15, 15, 15, 0.82);
+}
+
+/* Top-left, so Obsidian's own image buttons (top-right) and resize corner (bottom-right) stay free. */
+.nis-toolbar {
+	position: absolute;
+	top: 8px;
+	left: 8px;
+	display: flex;
+	align-items: center;
+	gap: 1px;
+	padding: 2px;
+	border-radius: var(--radius-m, 6px);
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: var(--shadow-s, 0 2px 8px rgba(0, 0, 0, 0.12));
+	pointer-events: auto;
+	opacity: 0;
+	animation: nis-fade-in 120ms ease-out 40ms forwards;
+}
+.nis-overlay.is-toolbar-outside .nis-toolbar {
+	top: auto;
+	bottom: calc(100% + 4px);
+	left: 0;
+}
+.nis-overlay.is-dragging .nis-toolbar { display: none !important; }
+
+.nis-tb-btn {
+	all: unset;
+	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 24px;
+	border-radius: var(--radius-s, 4px);
+	color: var(--text-muted);
+	cursor: var(--cursor, pointer);
+}
+.nis-tb-btn svg { width: 15px; height: 15px; }
+.nis-tb-btn:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.nis-tb-btn.is-active {
+	color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+.nis-tb-sep {
+	width: 1px;
+	height: 16px;
+	margin: 0 3px;
+	background: var(--background-modifier-border);
+}
+
+.nis-badge {
+	display: none;
+	position: absolute;
+	top: 8px;
+	left: 50%;
+	transform: translateX(-50%);
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: var(--font-ui-smaller, 12px);
+	font-variant-numeric: tabular-nums;
+	color: #fff;
+	background: rgba(15, 15, 15, 0.72);
+	white-space: nowrap;
+}
+.nis-overlay.is-dragging .nis-badge { display: block; }
+
+body.nis-resizing,
+body.nis-resizing * {
+	cursor: col-resize !important;
+	user-select: none !important;
+}
+
+@keyframes nis-fade-in { to { opacity: 1; } }
+
+/* Caption modal */
+.nis-caption-modal .nis-caption-input {
+	width: 100%;
+	margin-bottom: 12px;
+}
+
+/* Size modal */
+.nis-size-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 10px;
+}
+.nis-size-field {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 1;
+}
+.nis-size-field input {
+	width: 100%;
+	min-width: 0;
+	font-variant-numeric: tabular-nums;
+}
+.nis-size-unit,
+.nis-size-lock,
+.nis-size-info {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small, 13px);
+}
+.nis-size-info { margin-bottom: 10px; }
+.nis-size-presets {
+	display: flex;
+	gap: 6px;
+	margin-bottom: 14px;
+}
+.nis-size-presets button { flex: 1; }
+
+/* Lightbox */
+.nis-lightbox {
+	position: fixed;
+	inset: 0;
+	z-index: var(--layer-modal, 50);
+	background: rgba(10, 10, 12, 0.9);
+	outline: none;
+	animation: nis-fade-in 140ms ease-out forwards;
+	opacity: 0;
+}
+.nis-lb-stage {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	cursor: grab;
+	touch-action: none;
+}
+.nis-lb-stage.is-panning { cursor: grabbing; }
+.nis-lb-img.is-loading {
+	opacity: 0;
+}
+.nis-lb-img {
+	position: absolute;
+	left: 0;
+	top: 0;
+	max-width: none !important;
+	transform-origin: 0 0;
+	transition: opacity 120ms;
+	user-select: none;
+	box-shadow: 0 8px 40px rgba(0, 0, 0, 0.45);
+}
+.nis-lb-caption {
+	position: absolute;
+	left: 50%;
+	bottom: 64px;
+	transform: translateX(-50%);
+	max-width: min(80vw, 900px);
+	padding: 4px 12px;
+	border-radius: 6px;
+	color: rgba(255, 255, 255, 0.92);
+	background: rgba(0, 0, 0, 0.45);
+	font-size: var(--font-ui-small, 13px);
+	text-align: center;
+	pointer-events: none;
+}
+.nis-lb-bar {
+	position: absolute;
+	left: 50%;
+	bottom: 18px;
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px 6px;
+	border-radius: 10px;
+	background: rgba(30, 30, 34, 0.85);
+	border: 1px solid rgba(255, 255, 255, 0.08);
+	backdrop-filter: blur(8px);
+}
+.nis-lb-btn,
+.nis-lb-close {
+	all: unset;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 28px;
+	border-radius: 6px;
+	color: rgba(255, 255, 255, 0.82);
+	cursor: pointer;
+}
+.nis-lb-btn svg,
+.nis-lb-close svg { width: 16px; height: 16px; }
+.nis-lb-btn:hover,
+.nis-lb-close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.nis-lb-label {
+	min-width: 46px;
+	text-align: center;
+	color: rgba(255, 255, 255, 0.82);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.nis-lb-counter {
+	margin-left: 4px;
+	padding-left: 8px;
+	border-left: 1px solid rgba(255, 255, 255, 0.15);
+}
+.nis-lb-close {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	width: 34px;
+	height: 34px;
+	background: rgba(30, 30, 34, 0.7);
+}
