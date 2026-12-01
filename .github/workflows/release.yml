@@ -1,0 +1,74 @@
+# Builds main.js from src/, checks it with Obsidian's review rules, attests the files
+# (build provenance) and attaches main.js, manifest.json and styles.css to the GitHub release.
+#
+# Normal use: create and publish a release on GitHub with a tag that matches
+# "version" in manifest.json (for example 1.4.0). No need to attach files by hand.
+# To add the files to an existing release: Actions → Release assets →
+# Run workflow → enter the tag (for example 1.4.0).
+
+name: Release assets
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach files to (for example 1.4.0)"
+        required: true
+
+permissions:
+  contents: write      # upload files to the release
+  id-token: write      # sign the attestation
+  attestations: write  # publish the attestation
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Check that manifest.json version matches the tag
+        run: |
+          v=$(node -p "require('./manifest.json').version")
+          if [ "$v" != "$TAG" ]; then
+            echo "::error::manifest.json version is $v but the release tag is $TAG. They must match."
+            exit 1
+          fi
+          if ! node -e "process.exit(require('./versions.json')['$TAG'] ? 0 : 1)"; then
+            echo "::error::versions.json has no entry for $TAG."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install build tools
+        run: npm ci
+
+      - name: Check with Obsidian's plugin review rules
+        run: npm run lint
+
+      - name: Type-check and build main.js
+        run: npm run build
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+
+      - name: Attach files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" main.js manifest.json styles.css --clobber
