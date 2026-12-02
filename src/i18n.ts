@@ -1,4 +1,4 @@
-import { moment } from "obsidian";
+import { getLanguage } from "obsidian";
 import { de } from "./locales/de";
 import { en, type Key } from "./locales/en";
 import { es } from "./locales/es";
@@ -49,12 +49,7 @@ export function setLanguage(setting: string | undefined): void {
 
 /** Obsidian's own interface language, mapped to one we have (English otherwise). */
 export function obsidianLanguage(): Language {
-	let raw = "en";
-	try {
-		raw = (window.localStorage.getItem("language") || moment.locale() || "en").toLowerCase();
-	} catch {
-		/* keep English */
-	}
+	const raw = (getLanguage() || "en").toLowerCase();
 	if (raw.startsWith("zh")) return /tw|hk|mo|hant/.test(raw) ? "zh-TW" : "zh-CN";
 	const two = raw.slice(0, 2);
 	return (two in DICTS ? two : "en") as Language;

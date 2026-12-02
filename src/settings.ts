@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting, SettingDefinitionItem } from "obsidian";
+import { App, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion } from "obsidian";
 import { LANGUAGES, LanguageSetting, t } from "./i18n";
 import type ImageStudioPlugin from "./main";
 
@@ -67,7 +67,8 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 		(this.plugin.settings as unknown as Record<string, unknown>)[key] = value;
 		await this.plugin.saveSettings();
 		// Re-render the page in the newly chosen language.
-		if (key === "language") this.update();
+		// (setControlValue is only called by Obsidian 1.13+, but guard it for the declared minAppVersion.)
+		if (key === "language" && requireApiVersion("1.13.0")) this.update();
 	}
 
 	// Obsidian < 1.13: the classic settings page (keep in sync with getSettingDefinitions).
