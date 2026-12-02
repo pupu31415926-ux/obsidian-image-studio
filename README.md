@@ -133,8 +133,11 @@ If you find this plugin useful and would like to support its development, you ca
 Please also help spread the word by sharing about the plugin on Twitter, Reddit, or any other social media platform you regularly use.
 
 <p align="center">
-  <a href='https://ko-fi.com/A3H12B9TLZ' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
+  <a href="https://ko-fi.com/pupu31415926" target="_blank">
+    <img src="https://user-images.githubusercontent.com/14358394/115450238-f39e8100-a21b-11eb-89d0-fa4b82cdbce8.png" width="200" alt="Support me on Ko-fi" />
+  </a>
 </p>
+
 
 <div align="center">
   <table>
