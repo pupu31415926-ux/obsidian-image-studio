@@ -134,9 +134,10 @@ Please also help spread the word by sharing about the plugin on Twitter, Reddit,
 
 <p align="center">
   <a href="https://ko-fi.com/pupu31415926" target="_blank">
-    <img src="https://user-images.githubusercontent.com/14358394/115450238-f39e8100-a21b-11eb-89d0-fa4b82cdbce8.png" width="200" alt="Support me on Ko-fi" />
+    <img src="images/31415926.png" width="200" />
   </a>
 </p>
+
 
 
 <div align="center">
