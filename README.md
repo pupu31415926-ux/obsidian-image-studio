@@ -128,7 +128,7 @@ The plugin makes no network requests and collects no data. *Copy debug info* onl
 插件不联网，不收集任何数据。「复制调试信息」只会在你点击时，把图片排版的描述复制到剪贴板。
 
 ## ☕ Support Development
-If you find this plugin useful and would like to support its development, you can sponsor me via ko-fi, WeChat or Alipay. Any amount is welcome, thank you!
+If you find this plugin useful and would like to support its development, you can sponsor me via Ko-fi, WeChat or Alipay. Any amount is welcome, thank you!
 
 <p align="center">
   <a href="https://ko-fi.com/pupu31415926" target="_blank">
