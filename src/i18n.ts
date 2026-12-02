@@ -1,139 +1,69 @@
 import { moment } from "obsidian";
+import { de } from "./locales/de";
+import { en, type Key } from "./locales/en";
+import { es } from "./locales/es";
+import { fr } from "./locales/fr";
+import { ja } from "./locales/ja";
+import { ko } from "./locales/ko";
+import { pt } from "./locales/pt";
+import { ru } from "./locales/ru";
+import { zhCN } from "./locales/zh-cn";
+import { zhTW } from "./locales/zh-tw";
 
-const en = {
-	alignLeft: "Align left",
-	alignCenter: "Align center",
-	alignRight: "Align right",
-	wrapLeft: "Float left, wrap text",
-	wrapRight: "Float right, wrap text",
-	caption: "Caption",
-	zoom: "View full size",
-	more: "More",
-	resetSize: "Original size",
-	fitWidth: "Fit to width",
-	copyImage: "Copy image",
-	copyLink: "Copy embed",
-	openTab: "Open in new tab",
-	openOriginal: "Open in browser",
-	captionTitle: "Image caption",
-	captionPlaceholder: "Write a caption…",
-	save: "Save",
-	remove: "Remove caption",
-	cancel: "Cancel",
-	notFound: "Image Studio: couldn't find this image's link in the note.",
-	copied: "Image copied to clipboard",
-	copyFailed: "Couldn't copy this image (external images may block copying)",
-	linkCopied: "Embed copied",
-	resizeHint: "Drag to resize · hold Shift/Alt for 1 px steps",
-	viewAll: "View images in current note",
-	noImages: "No images in this note",
-	close: "Close",
-	prev: "Previous",
-	next: "Next",
-	zoomIn: "Zoom in",
-	zoomOut: "Zoom out",
-	fit: "Fit to screen",
-	debug: "Copy debug info",
-	size: "Size (keeps proportions)",
-	sizeTitle: "Image size (proportional)",
-	width: "Width",
-	height: "Height",
-	keepRatio: "Aspect ratio locked",
-	original: "Original",
-	lineWidth: "line width",
-	apply: "Apply",
-	debugCopied: "Image Studio: debug info copied — paste it to the developer",
-	// settings
-	sResize: "Resize handles",
-	sResizeDesc: "Show Notion-style drag handles on the left and right edges of images.",
-	sToolbar: "Hover toolbar",
-	sToolbarDesc: "Show the alignment / caption / zoom toolbar when hovering an image.",
-	sSnap: "Snap step (px)",
-	sSnapDesc: "Width snaps to this step while dragging. Hold Shift or Alt for 1 px precision. 1 = no snapping.",
-	sMin: "Minimum width (px)",
-	sDefaultAlign: "Default alignment",
-	sDefaultAlignDesc: "Alignment for images that don't specify one. \"Left\" keeps Obsidian's default look.",
-	sCaptions: "Show captions",
-	sCaptionsDesc: "Render the caption text from the link under the image.",
-	sDblClick: "Double-click to view full size",
-	sDblClickDesc: "Open a zoomable viewer when double-clicking an image.",
-	left: "Left",
-	center: "Center",
-	right: "Right",
+/** Interface languages, listed by their own names in the settings dropdown. */
+export const LANGUAGES = {
+	en: "English",
+	"zh-CN": "简体中文",
+	"zh-TW": "繁體中文",
+	ja: "日本語",
+	ko: "한국어",
+	es: "Español",
+	fr: "Français",
+	de: "Deutsch",
+	ru: "Русский",
+	pt: "Português",
+} as const;
+
+export type Language = keyof typeof LANGUAGES;
+export type LanguageSetting = "auto" | Language;
+
+const DICTS: Record<Language, Record<Key, string>> = {
+	en,
+	"zh-CN": zhCN,
+	"zh-TW": zhTW,
+	ja,
+	ko,
+	es,
+	fr,
+	de,
+	ru,
+	pt,
 };
 
-type Key = keyof typeof en;
+let chosen: LanguageSetting = "auto";
 
-const zh: Record<Key, string> = {
-	alignLeft: "左对齐",
-	alignCenter: "居中",
-	alignRight: "右对齐",
-	wrapLeft: "靠左 · 文字环绕",
-	wrapRight: "靠右 · 文字环绕",
-	caption: "图注",
-	zoom: "查看原图",
-	more: "更多",
-	resetSize: "原始尺寸",
-	fitWidth: "铺满宽度",
-	copyImage: "复制图片",
-	copyLink: "复制嵌入链接",
-	openTab: "在新标签页打开",
-	openOriginal: "在浏览器中打开",
-	captionTitle: "图片说明",
-	captionPlaceholder: "输入图注…",
-	save: "保存",
-	remove: "删除图注",
-	cancel: "取消",
-	notFound: "Image Studio：在笔记中找不到这张图片的链接。",
-	copied: "图片已复制到剪贴板",
-	copyFailed: "无法复制这张图片（外链图片可能不允许复制）",
-	linkCopied: "嵌入链接已复制",
-	resizeHint: "拖动调整大小 · 按住 Shift/Alt 以 1px 精调",
-	viewAll: "查看当前笔记中的图片",
-	noImages: "当前笔记没有图片",
-	close: "关闭",
-	prev: "上一张",
-	next: "下一张",
-	zoomIn: "放大",
-	zoomOut: "缩小",
-	fit: "适应屏幕",
-	debug: "复制调试信息",
-	size: "尺寸（等比例）",
-	sizeTitle: "图片尺寸（等比例缩放）",
-	width: "宽",
-	height: "高",
-	keepRatio: "已锁定宽高比",
-	original: "原图",
-	lineWidth: "行宽",
-	apply: "应用",
-	debugCopied: "Image Studio：调试信息已复制，可直接粘贴给开发者",
-	sResize: "拖拽调整手柄",
-	sResizeDesc: "在图片左右边缘显示类似 Notion 的拖拽手柄。",
-	sToolbar: "悬浮工具栏",
-	sToolbarDesc: "鼠标悬停图片时显示对齐 / 图注 / 放大工具栏。",
-	sSnap: "吸附步长（px）",
-	sSnapDesc: "拖动时宽度按此步长吸附；按住 Shift 或 Alt 可 1px 精调。设为 1 表示不吸附。",
-	sMin: "最小宽度（px）",
-	sDefaultAlign: "默认对齐方式",
-	sDefaultAlignDesc: "未指定对齐方式的图片使用此设置。「左对齐」即 Obsidian 默认样式。",
-	sCaptions: "显示图注",
-	sCaptionsDesc: "在图片下方显示链接中的图注文字。",
-	sDblClick: "双击查看原图",
-	sDblClickDesc: "双击图片打开可缩放、拖动的查看器。",
-	left: "左对齐",
-	center: "居中",
-	right: "右对齐",
-};
+/** Set from the plugin's "Language" setting. */
+export function setLanguage(setting: string | undefined): void {
+	chosen = setting && (setting === "auto" || setting in DICTS) ? (setting as LanguageSetting) : "auto";
+}
 
-function isZh(): boolean {
+/** Obsidian's own interface language, mapped to one we have (English otherwise). */
+export function obsidianLanguage(): Language {
+	let raw = "en";
 	try {
-		const lang = window.localStorage.getItem("language") || moment.locale() || "";
-		return lang.toLowerCase().startsWith("zh");
+		raw = (window.localStorage.getItem("language") || moment.locale() || "en").toLowerCase();
 	} catch {
-		return false;
+		/* keep English */
 	}
+	if (raw.startsWith("zh")) return /tw|hk|mo|hant/.test(raw) ? "zh-TW" : "zh-CN";
+	const two = raw.slice(0, 2);
+	return (two in DICTS ? two : "en") as Language;
+}
+
+export function currentLanguage(): Language {
+	return chosen === "auto" ? obsidianLanguage() : chosen;
 }
 
 export function t(key: Key): string {
-	return (isZh() ? zh[key] : en[key]) ?? en[key];
+	return DICTS[currentLanguage()][key] ?? en[key];
 }

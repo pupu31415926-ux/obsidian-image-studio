@@ -1,5 +1,5 @@
 import { App, PluginSettingTab, Setting, SettingDefinitionItem } from "obsidian";
-import { t } from "./i18n";
+import { LANGUAGES, LanguageSetting, t } from "./i18n";
 import type ImageStudioPlugin from "./main";
 
 export interface ImageStudioSettings {
@@ -10,6 +10,7 @@ export interface ImageStudioSettings {
 	defaultAlign: "left" | "center";
 	showCaptions: boolean;
 	dblClickZoom: boolean;
+	language: LanguageSetting;
 }
 
 export const DEFAULT_SETTINGS: ImageStudioSettings = {
@@ -20,6 +21,7 @@ export const DEFAULT_SETTINGS: ImageStudioSettings = {
 	defaultAlign: "left",
 	showCaptions: true,
 	dblClickZoom: false,
+	language: "auto",
 };
 
 export class ImageStudioSettingTab extends PluginSettingTab {
@@ -31,6 +33,12 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		const d = DEFAULT_SETTINGS;
 		return [
+			{
+				name: t("sLanguage"),
+				desc: t("sLanguageDesc"),
+				aliases: ["language", "语言", "語言", "言語", "언어", "idioma", "langue", "sprache", "язык"],
+				control: { type: "dropdown", key: "language", defaultValue: d.language, options: languageOptions() },
+			},
 			{ name: t("sResize"), desc: t("sResizeDesc"), control: { type: "toggle", key: "enableResize", defaultValue: d.enableResize } },
 			{ name: t("sToolbar"), desc: t("sToolbarDesc"), control: { type: "toggle", key: "showToolbar", defaultValue: d.showToolbar } },
 			{
@@ -58,6 +66,8 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 	async setControlValue(key: string, value: unknown): Promise<void> {
 		(this.plugin.settings as unknown as Record<string, unknown>)[key] = value;
 		await this.plugin.saveSettings();
+		// Re-render the page in the newly chosen language.
+		if (key === "language") this.update();
 	}
 
 	// Obsidian < 1.13: the classic settings page (keep in sync with getSettingDefinitions).
@@ -68,6 +78,18 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 		const save = async () => {
 			await this.plugin.saveSettings();
 		};
+
+		new Setting(containerEl)
+			.setName(t("sLanguage"))
+			.setDesc(t("sLanguageDesc"))
+			.addDropdown((dd) => {
+				for (const [value, label] of Object.entries(languageOptions())) dd.addOption(value, label);
+				dd.setValue(s.language).onChange(async (v) => {
+					s.language = v as LanguageSetting;
+					await save();
+					this.display(); // re-render in the new language
+				});
+			});
 
 		new Setting(containerEl)
 			.setName(t("sResize"))
@@ -117,4 +139,9 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 			.setDesc(t("sDblClickDesc"))
 			.addToggle((tg) => tg.setValue(s.dblClickZoom).onChange(async (v) => ((s.dblClickZoom = v), await save())));
 	}
+}
+
+/** "Same as Obsidian" first, then every language by its own name. */
+function languageOptions(): Record<string, string> {
+	return { auto: t("langAuto"), ...LANGUAGES };
 }

@@ -1,5 +1,5 @@
 import { App, MarkdownView, Modal, Notice, Platform, Plugin, TFile, addIcon, apiVersion } from "obsidian";
-import { t } from "./i18n";
+import { setLanguage, t } from "./i18n";
 import { Lightbox } from "./lightbox";
 import { ALIGNS, Align, ImageLink, Meta, findImageLinks, isMeaningfulCaption, keyOf, parseSegments, serialize } from "./links";
 import { ImageOverlay, WRAP_ICONS } from "./overlay";
@@ -604,13 +604,27 @@ export default class ImageStudioPlugin extends Plugin {
 	async loadSettings(): Promise<void> {
 		const saved = (await this.loadData()) as Partial<ImageStudioSettings> | null;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
+		setLanguage(this.settings.language);
+		this.languageApplied = this.settings.language;
 	}
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
+		this.applyLanguage();
 		this.decorator.invalidateAll();
 		this.scheduleScan();
 	}
+
+	/** Switch the interface language: rebuild the hover toolbar so its labels follow. */
+	private applyLanguage(): void {
+		const before = this.languageApplied;
+		setLanguage(this.settings.language);
+		this.languageApplied = this.settings.language;
+		if (before === this.settings.language || !this.overlay) return;
+		this.overlay.destroy();
+		this.overlay = new ImageOverlay(this);
+	}
+	private languageApplied: string | undefined;
 
 	private attachDocument(doc: Document): void {
 		if (this.docs.has(doc)) return;

@@ -4,7 +4,7 @@ Make images in Obsidian feel like images in Notion: drag the edges to resize, se
 
 让 Obsidian 里的图片拥有 Notion 般的体验：拖动边缘调整大小、按比例输入精确尺寸、靠左 / 居中 / 靠右、文字环绕、图片标题（图注）、多图并排，以及查看原图。所有设置都保存在图片链接里，笔记仍保持纯 Markdown 格式。
 
-Available in English and 简体中文 (follows Obsidian's language).
+Interface languages: English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Русский, Português. By default it follows Obsidian's language; you can pick one in the plugin's settings.
 
 [中文说明](#中文说明)
 
@@ -55,7 +55,7 @@ The parts after the file name are `[alignment] | [caption] | [width]`, each opti
 
 ## Settings
 
-Resize handles · Hover toolbar · Snap step · Minimum width · Default alignment (left or center) · Show captions · Double-click to view full size
+Language (same as Obsidian, or any of the 10 above) · Resize handles · Hover toolbar · Snap step · Minimum width · Default alignment (left or center) · Show captions · Double-click to view full size
 
 ## Limitations
 
@@ -84,7 +84,7 @@ npm run lint    # the same rules as Obsidian's plugin review
 - `src/source.ts`: finding and rewriting an image's link in the note
 - `src/links.ts`: parsing and writing image links
 - `src/lightbox.ts`: full-size viewer
-- `src/i18n.ts`: UI text (English, 简体中文)
+- `src/i18n.ts`, `src/locales/`: interface languages (one file per language; English is the fallback)
 - `styles.css`: all styling
 
 Publishing a GitHub release builds and attaches `main.js`, `manifest.json` and `styles.css` automatically (`.github/workflows/release.yml`).
@@ -99,7 +99,7 @@ The plugin makes no network requests and collects no data. *Copy debug info* onl
 
 ## 中文说明
 
-让 Obsidian 里的图片用起来像 Notion：拖动调整大小、按比例输入尺寸、对齐、文字环绕、图注、多图并排和查看原图。所有设置都写在图片链接里，笔记保持纯 Markdown。界面支持英文和简体中文，跟随 Obsidian 的语言。
+让 Obsidian 里的图片用起来像 Notion：拖动调整大小、按比例输入尺寸、对齐、文字环绕、图注、多图并排和查看原图。所有设置都写在图片链接里，笔记保持纯 Markdown。界面支持 English、简体中文、繁體中文、日本語、한국어、Español、Français、Deutsch、Русский、Português，默认跟随 Obsidian 的语言，也可以在插件设置里手动选择。
 
 **调整大小**：鼠标悬停在图片上，拖动左右边缘的手柄。居中的图片会两边同时缩放。拖动时显示像素宽度和占行宽的百分比，默认按 10px 吸附，按住 Shift 或 Alt 可 1px 精调。Obsidian 自带的右下角缩放同样可用。
 
@@ -128,13 +128,10 @@ The plugin makes no network requests and collects no data. *Copy debug info* onl
 插件不联网，不收集任何数据。「复制调试信息」只会在你点击时，把图片排版的描述复制到剪贴板。
 
 ## ☕ Support Development
-If you find this plugin useful and would like to support its development, you can sponsor me via Ko-fi, WeChat or Alipay. Any amount is welcome, thank you!
 
-<p align="center">
-  <a href="https://ko-fi.com/pupu31415926" target="_blank">
-    <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi" />
-  </a>
-</p>
+If you find this plugin useful and would like to support its development, you can sponsor me via WeChat or Alipay. Any amount is welcome, thank you!
+
+如果这个插件对你有帮助，欢迎通过微信或支付宝赞助支持，金额随意，谢谢！
 
 <div align="center">
   <table>
@@ -154,4 +151,3 @@ If you find this plugin useful and would like to support its development, you ca
 ## License
 
 [MIT](LICENSE)
-
