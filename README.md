@@ -129,6 +129,7 @@ The plugin makes no network requests and collects no data. *Copy debug info* onl
 
 ## ☕ Support Development
 If you find this plugin useful and would like to support its development, you can sponsor me via ko-fi, WeChat or Alipay. Any amount is welcome, thank you!
+Please also help spread the word by sharing about the plugin on Twitter, Reddit, or any other social media platform you regularly use.
 
 <p align="center">
   <a href="https://ko-fi.com/pupu31415926" target="_blank">
