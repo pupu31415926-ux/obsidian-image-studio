@@ -128,10 +128,14 @@ The plugin makes no network requests and collects no data. *Copy debug info* onl
 插件不联网，不收集任何数据。「复制调试信息」只会在你点击时，把图片排版的描述复制到剪贴板。
 
 ## ☕ Support Development
+If you find this plugin useful and would like to support its development, you can sponsor me via ko-fi, WeChat or Alipay. Any amount is welcome, thank you!
 
-If you find this plugin useful and would like to support its development, you can sponsor me via WeChat or Alipay. Any amount is welcome, thank you!
+<p align="center">
+  <a href="https://ko-fi.com/pupu31415926" target="_blank">
+    <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi" />
+  </a>
+</p>
 
-如果这个插件对你有帮助，欢迎通过微信或支付宝赞助支持，金额随意，谢谢！
 
 <div align="center">
   <table>
@@ -145,8 +149,6 @@ If you find this plugin useful and would like to support its development, you ca
         <b>支付宝 Alipay</b>
       </td>
     </tr>
-  </table>
-</div>
 
 ## License
 
