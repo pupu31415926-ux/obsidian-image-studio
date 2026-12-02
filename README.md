@@ -154,7 +154,3 @@ If you find this plugin useful and would like to support its development, you ca
 ## License
 
 [MIT](LICENSE)
-
-## License
-
-[MIT](LICENSE)
