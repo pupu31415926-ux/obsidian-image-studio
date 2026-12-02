@@ -136,7 +136,6 @@ If you find this plugin useful and would like to support its development, you ca
   </a>
 </p>
 
-
 <div align="center">
   <table>
     <tr>
@@ -149,8 +148,10 @@ If you find this plugin useful and would like to support its development, you ca
         <b>支付宝 Alipay</b>
       </td>
     </tr>
-
+  </table>
+</div>
 
 ## License
 
 [MIT](LICENSE)
+
