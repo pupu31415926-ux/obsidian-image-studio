@@ -150,6 +150,7 @@ If you find this plugin useful and would like to support its development, you ca
       </td>
     </tr>
 
+
 ## License
 
 [MIT](LICENSE)
