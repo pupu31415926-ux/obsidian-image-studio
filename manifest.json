@@ -1,7 +1,7 @@
 {
 	"id": "image-studio",
 	"name": "Image Studio",
-	"version": "1.7.0",
+	"version": "1.7.1",
 	"minAppVersion": "1.8.7",
 	"description": "Notion-style images: drag to resize, set a proportional size, align, wrap text, add captions, place images side by side, view full size, and crop, rotate or annotate images — online ones are re-uploaded with PicGo.",
 	"author": "pupu31415926-ux",

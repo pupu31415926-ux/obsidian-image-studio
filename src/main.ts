@@ -1,6 +1,6 @@
 import { App, MarkdownView, Modal, Notice, Platform, Plugin, TFile, addIcon, apiVersion } from "obsidian";
 import { downloadUrl, editedName, isRemote, loadPicture, outputFormat, retargetText, uploadWithPicGo } from "./edit-image";
-import { ImageEditorModal, type EditedImage } from "./editor";
+import { EDITOR_ICONS, ImageEditorModal, type EditedImage } from "./editor";
 import { setLanguage, t } from "./i18n";
 import { Lightbox } from "./lightbox";
 import { ALIGNS, Align, ImageLink, Meta, findImageLinks, isMeaningfulCaption, keyOf, parseSegments, serialize } from "./links";
@@ -541,7 +541,7 @@ export default class ImageStudioPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
-		for (const [name, svg] of Object.entries(WRAP_ICONS)) addIcon(name, svg);
+		for (const [name, svg] of Object.entries({ ...WRAP_ICONS, ...EDITOR_ICONS })) addIcon(name, svg);
 		this.resolver = new SourceResolver(this.app);
 		this.lightbox = new Lightbox();
 		this.overlay = new ImageOverlay(this);

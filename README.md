@@ -27,7 +27,8 @@ Hover an image to show the toolbar at its top-left corner (Obsidian's own image 
 ### Edit the image itself
 The pencil button (also in the ⋯ menu) opens an editor:
 
-- **Crop** (C), **rotate** left / right, **flip**.
+- **Crop** (C): the crop box starts as the whole picture; drag its edges or corners, drag inside it to move it, or drag on the picture to draw a new one. Pick a fixed proportion (original, 1:1, 4:3, 16:9) or hold Shift. Enter crops, Esc cancels.
+- **Rotate** left / right, **flip**. Works while cropping too.
 - Annotate with **arrows** (A), **boxes** (R), **text** (T) and **mosaic** (M) to hide details. Seven colors and three sizes.
 - **Select** (V) an annotation to move it, recolor it, resize it or delete it (Delete). Double-click a text to change it.
 - Undo / redo with Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Ctrl+Y). Esc cancels the current step; with unsaved changes you are asked first.
@@ -132,7 +133,8 @@ The plugin collects no data. It uses the network only when you edit an online im
 - 更多（⋯）：查看原图、铺满宽度、原始尺寸、复制图片、复制嵌入链接、在新标签页打开、复制调试信息。
 
 **编辑图片**：点工具栏的铅笔按钮（「更多」菜单里也有）打开编辑器：
-- 裁剪（C）、向左 / 向右旋转、水平翻转。
+- 裁剪（C）：裁剪框一开始是整张图，拖动边框或四角调整，拖动框内可移动，在图片上拖动可重新框选；可固定比例（原比例、1:1、4:3、16:9），或按住 Shift 保持比例。回车确定，Esc 取消。
+- 向左 / 向右旋转、水平翻转，裁剪时也可以使用。
 - 标注：箭头（A）、方框（R）、文字（T）、马赛克（M，用来遮挡信息），7 种颜色、3 种粗细。
 - 选择（V）已有的标注可以拖动、改颜色、改粗细或按 Delete 删除；双击文字可修改。
 - Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Shift+Z（或 Ctrl+Y）重做。Esc 先取消当前操作；有未保存的修改时，关闭前会先提示。

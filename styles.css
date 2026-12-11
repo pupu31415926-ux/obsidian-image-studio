@@ -400,10 +400,11 @@ body.nis-resizing * {
 }
 
 /* ── Image editor ─────────────────────────────────────────────── */
+/* Obsidian styles every <button>, so the rules below carry extra weight (:not(#nis)). */
 .modal.nis-editor-modal {
-	width: min(1100px, 94vw);
+	width: min(1120px, 94vw);
 	max-width: none;
-	height: min(820px, 90vh);
+	height: min(840px, 90vh);
 	display: flex;
 	flex-direction: column;
 }
@@ -412,70 +413,198 @@ body.nis-resizing * {
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 10px;
 }
+
+/* toolbar: rounded segments */
 .nis-ed-toolbar {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 6px 10px;
+	gap: 8px;
 }
 .nis-ed-group {
 	display: flex;
 	align-items: center;
 	gap: 2px;
-	padding-right: 10px;
-	border-right: 1px solid var(--background-modifier-border);
+	padding: 3px;
+	border-radius: var(--radius-m);
+	background-color: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	transition: opacity 120ms ease;
+}
+.nis-ed-group.is-inactive {
+	opacity: 0.4;
 }
 .nis-ed-spacer {
 	flex: 1;
 }
-.nis-ed-actions {
-	display: flex;
-	gap: 8px;
-}
-.nis-ed-btn.is-active {
-	color: var(--interactive-accent);
-	background-color: var(--background-modifier-active-hover);
-}
-.nis-ed-btn.is-disabled {
-	opacity: 0.35;
-}
-.nis-ed-swatch {
-	width: 20px;
-	height: 20px;
+.nis-ed-toolbar button.nis-ed-btn:not(#nis) {
+	width: 32px;
+	height: 32px;
 	padding: 0;
-	border-radius: 50%;
-	background-color: var(--nis-swatch);
-	border: 1px solid var(--background-modifier-border);
+	margin: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-s);
+	background: transparent;
 	box-shadow: none;
-	margin: 0 2px;
+	color: var(--text-muted);
+	transition: background-color 100ms ease, color 100ms ease;
 }
-.nis-ed-swatch.is-active {
-	outline: 2px solid var(--interactive-accent);
-	outline-offset: 2px;
+.nis-ed-toolbar button.nis-ed-btn:not(#nis) svg {
+	width: 18px;
+	height: 18px;
 }
-.nis-ed-size {
+.nis-ed-toolbar button.nis-ed-btn:not(#nis):hover {
+	background-color: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.nis-ed-toolbar button.nis-ed-btn.is-active:not(#nis) {
+	background-color: color-mix(in srgb, var(--interactive-accent) 20%, transparent);
+	color: var(--text-accent);
+}
+.nis-ed-toolbar button.nis-ed-btn.is-disabled:not(#nis) {
+	opacity: 0.3;
+	pointer-events: none;
+}
+
+/* colors */
+.nis-ed-toolbar button.nis-ed-swatch:not(#nis) {
 	width: 28px;
 	height: 28px;
+	min-width: 0;
 	padding: 0;
+	margin: 0;
 	display: flex;
 	align-items: center;
 	justify-content: center;
 	background: transparent;
+	border: none;
 	box-shadow: none;
+	border-radius: 50%;
+	cursor: pointer;
 }
-.nis-ed-size.is-active {
-	background-color: var(--background-modifier-active-hover);
+.nis-ed-toolbar button.nis-ed-swatch:not(#nis):hover {
+	background-color: var(--background-modifier-hover);
+}
+/* The color is on an inner dot, so no theme rule for <button> backgrounds can paint over it. */
+.nis-ed-swatch-color:not(#nis) {
+	display: block;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	background-color: var(--nis-swatch);
+	box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.5);
+	pointer-events: none;
+	transition: transform 100ms ease;
+}
+.nis-ed-toolbar button.nis-ed-swatch:not(#nis):hover .nis-ed-swatch-color {
+	transform: scale(1.1);
+}
+.nis-ed-toolbar button.nis-ed-swatch.is-active:not(#nis) .nis-ed-swatch-color {
+	box-shadow:
+		inset 0 0 0 1px rgba(127, 127, 127, 0.5),
+		0 0 0 2px var(--background-secondary),
+		0 0 0 4px var(--interactive-accent);
+}
+
+/* stroke sizes */
+.nis-ed-toolbar button.nis-ed-size:not(#nis) {
+	width: 30px;
+	height: 30px;
+	min-width: 0;
+	padding: 0;
+	margin: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent;
+	border: none;
+	box-shadow: none;
+	border-radius: var(--radius-s);
+	color: var(--text-muted);
+	cursor: pointer;
+}
+.nis-ed-toolbar button.nis-ed-size:not(#nis):hover {
+	background-color: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.nis-ed-toolbar button.nis-ed-size.is-active:not(#nis) {
+	background-color: color-mix(in srgb, var(--interactive-accent) 20%, transparent);
+	color: var(--text-accent);
 }
 .nis-ed-dot {
 	display: block;
 	border-radius: 50%;
-	background-color: var(--text-normal);
+	background-color: currentColor;
+	pointer-events: none;
 }
 .nis-ed-dot-0 { width: 4px; height: 4px; }
 .nis-ed-dot-1 { width: 8px; height: 8px; }
 .nis-ed-dot-2 { width: 13px; height: 13px; }
+
+/* crop options (replace colors and sizes while cropping) */
+.nis-ed-crop-group:not(#nis) {
+	gap: 4px;
+	padding: 3px 3px 3px 10px;
+}
+.nis-ed-crop-size {
+	min-width: 84px;
+	font-size: var(--font-ui-small);
+	font-variant-numeric: tabular-nums;
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+.nis-ed-divider {
+	width: 1px;
+	height: 20px;
+	margin: 0 4px;
+	background-color: var(--background-modifier-border);
+}
+.nis-ed-toolbar button.nis-ed-chip:not(#nis) {
+	height: 28px;
+	min-width: 0;
+	padding: 0 10px;
+	margin: 0;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	border: none;
+	box-shadow: none;
+	border-radius: var(--radius-s);
+	background: transparent;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+	cursor: pointer;
+}
+.nis-ed-toolbar button.nis-ed-chip:not(#nis):hover {
+	background-color: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.nis-ed-toolbar button.nis-ed-chip.is-active:not(#nis) {
+	background-color: color-mix(in srgb, var(--interactive-accent) 20%, transparent);
+	color: var(--text-accent);
+	font-weight: var(--font-semibold, 600);
+}
+.nis-ed-toolbar button.nis-ed-chip.mod-cta:not(#nis) {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+.nis-ed-toolbar button.nis-ed-chip.mod-cta:not(#nis):hover {
+	background-color: var(--interactive-accent-hover, var(--interactive-accent));
+}
+.nis-ed-chip-icon {
+	display: flex;
+}
+.nis-ed-chip-icon svg {
+	width: 14px;
+	height: 14px;
+}
+
+/* canvas area */
 .nis-ed-stage {
 	position: relative;
 	flex: 1;
@@ -485,49 +614,172 @@ body.nis-resizing * {
 	justify-content: center;
 	overflow: hidden;
 	border-radius: var(--radius-m);
+	border: 1px solid var(--background-modifier-border);
 	background-color: var(--background-secondary);
-	background-image:
-		linear-gradient(45deg, var(--background-modifier-border) 25%, transparent 25%),
-		linear-gradient(-45deg, var(--background-modifier-border) 25%, transparent 25%),
-		linear-gradient(45deg, transparent 75%, var(--background-modifier-border) 75%),
-		linear-gradient(-45deg, transparent 75%, var(--background-modifier-border) 75%);
+	background-image: radial-gradient(var(--background-modifier-border) 1px, transparent 1px);
 	background-size: 16px 16px;
-	background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+	user-select: none;
 }
 .nis-ed-canvas {
 	display: block;
 	cursor: crosshair;
 	touch-action: none;
-	box-shadow: var(--shadow-s);
+	/* checkerboard shows through transparent pixels */
+	background-color: #fff;
+	background-image: conic-gradient(#e3e3e3 25%, transparent 0 50%, #e3e3e3 0 75%, transparent 0);
+	background-size: 16px 16px;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12), 0 10px 30px rgba(0, 0, 0, 0.18);
 }
 .nis-ed-canvas.is-select {
 	cursor: default;
 }
-input.nis-ed-text {
+.nis-ed-stage input.nis-ed-text:not(#nis) {
 	position: absolute;
-	min-width: 160px;
+	min-width: 180px;
 	height: auto;
-	padding: 0 4px;
+	padding: 2px 6px;
+	margin: -3px 0 0 -7px;
 	font-weight: 600;
 	line-height: 1.15;
-	background: var(--background-primary);
-	border: 1px dashed var(--interactive-accent);
+	background-color: var(--background-primary);
+	border: 1.5px solid var(--interactive-accent);
+	border-radius: var(--radius-s);
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+	z-index: 3;
+}
+
+/* crop box: an element over the canvas, so its handles can reach past the picture's edge */
+.nis-ed-crop {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1px solid rgba(255, 255, 255, 0.95);
+	box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.55);
+	cursor: move;
+	touch-action: none;
 	z-index: 2;
 }
-.nis-ed-cropbar {
+.nis-ed-crop.is-full {
+	cursor: crosshair;
+}
+.nis-ed-crop-grid {
 	position: absolute;
-	bottom: 12px;
+	inset: 0;
+	pointer-events: none;
+	opacity: 0.45;
+	transition: opacity 120ms ease;
+}
+.nis-ed-crop.is-dragging .nis-ed-crop-grid {
+	opacity: 0.9;
+}
+.nis-ed-crop-line {
+	position: absolute;
+	background-color: rgba(255, 255, 255, 0.85);
+	box-shadow: 0 0 1px rgba(0, 0, 0, 0.6);
+}
+.nis-ed-crop-v1, .nis-ed-crop-v2 { top: 0; bottom: 0; width: 1px; }
+.nis-ed-crop-h1, .nis-ed-crop-h2 { left: 0; right: 0; height: 1px; }
+.nis-ed-crop-v1 { left: 33.333%; }
+.nis-ed-crop-v2 { left: 66.667%; }
+.nis-ed-crop-h1 { top: 33.333%; }
+.nis-ed-crop-h2 { top: 66.667%; }
+
+/* handles: a large invisible grab area with a small visible mark */
+.nis-ed-crop-h {
+	position: absolute;
+	width: 28px;
+	height: 28px;
+	z-index: 1;
+}
+.nis-ed-crop-h::before {
+	content: "";
+	position: absolute;
+	box-sizing: border-box;
+	pointer-events: none;
+	filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, 0.7));
+}
+.nis-ed-crop-h[data-handle="nw"] { left: -14px; top: -14px; cursor: nwse-resize; }
+.nis-ed-crop-h[data-handle="ne"] { right: -14px; top: -14px; cursor: nesw-resize; }
+.nis-ed-crop-h[data-handle="se"] { right: -14px; bottom: -14px; cursor: nwse-resize; }
+.nis-ed-crop-h[data-handle="sw"] { left: -14px; bottom: -14px; cursor: nesw-resize; }
+.nis-ed-crop-h[data-handle="nw"]::before,
+.nis-ed-crop-h[data-handle="ne"]::before,
+.nis-ed-crop-h[data-handle="se"]::before,
+.nis-ed-crop-h[data-handle="sw"]::before {
+	width: 20px;
+	height: 20px;
+	border: 0 solid #fff;
+}
+.nis-ed-crop-h[data-handle="nw"]::before { left: 10px; top: 10px; border-top-width: 4px; border-left-width: 4px; }
+.nis-ed-crop-h[data-handle="ne"]::before { right: 10px; top: 10px; border-top-width: 4px; border-right-width: 4px; }
+.nis-ed-crop-h[data-handle="se"]::before { right: 10px; bottom: 10px; border-bottom-width: 4px; border-right-width: 4px; }
+.nis-ed-crop-h[data-handle="sw"]::before { left: 10px; bottom: 10px; border-bottom-width: 4px; border-left-width: 4px; }
+.nis-ed-crop-h[data-handle="n"],
+.nis-ed-crop-h[data-handle="s"] {
 	left: 50%;
-	transform: translateX(-50%);
+	width: 44px;
+	margin-left: -22px;
+	cursor: ns-resize;
+}
+.nis-ed-crop-h[data-handle="e"],
+.nis-ed-crop-h[data-handle="w"] {
+	top: 50%;
+	height: 44px;
+	margin-top: -22px;
+	cursor: ew-resize;
+}
+.nis-ed-crop-h[data-handle="n"] { top: -14px; }
+.nis-ed-crop-h[data-handle="s"] { bottom: -14px; }
+.nis-ed-crop-h[data-handle="e"] { right: -14px; }
+.nis-ed-crop-h[data-handle="w"] { left: -14px; }
+.nis-ed-crop-h[data-handle="n"]::before,
+.nis-ed-crop-h[data-handle="s"]::before {
+	left: 11px;
+	width: 22px;
+	height: 4px;
+	top: 12px;
+	border-radius: 2px;
+	background-color: #fff;
+}
+.nis-ed-crop-h[data-handle="e"]::before,
+.nis-ed-crop-h[data-handle="w"]::before {
+	top: 11px;
+	height: 22px;
+	width: 4px;
+	left: 12px;
+	border-radius: 2px;
+	background-color: #fff;
+}
+/* with a fixed proportion only the corners resize */
+.nis-ed-crop.is-locked .nis-ed-crop-h[data-handle="n"],
+.nis-ed-crop.is-locked .nis-ed-crop-h[data-handle="s"],
+.nis-ed-crop.is-locked .nis-ed-crop-h[data-handle="e"],
+.nis-ed-crop.is-locked .nis-ed-crop-h[data-handle="w"] {
+	display: none;
+}
+
+/* footer */
+.nis-ed-footer {
 	display: flex;
-	gap: 8px;
-	z-index: 2;
+	align-items: center;
+	gap: 12px;
 }
 .nis-ed-status {
-	min-height: 1.4em;
+	flex: 1;
+	min-width: 0;
 	font-size: var(--font-ui-small);
 	color: var(--text-muted);
+	line-height: 1.4;
 }
 .nis-ed-status.mod-error {
 	color: var(--text-error);
+}
+.nis-ed-info {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.nis-ed-actions {
+	display: flex;
+	gap: 8px;
 }

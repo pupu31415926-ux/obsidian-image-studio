@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-image-studio",
-	"version": "1.7.0",
+	"version": "1.7.1",
 	"description": "Notion-style images for Obsidian: resize, align, wrap text, captions and side-by-side images",
 	"main": "main.js",
 	"scripts": {

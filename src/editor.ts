@@ -30,6 +30,17 @@ interface Rect {
 	h: number;
 }
 
+interface Pt {
+	x: number;
+	y: number;
+}
+
+/** What a crop drag changes: an edge, a corner, the whole box, or a newly drawn box. */
+type CropHandle = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se" | "move" | "new";
+const CROP_HANDLES: CropHandle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+
 export interface EditedImage {
 	data: ArrayBuffer;
 	mime: string;
@@ -38,6 +49,22 @@ export interface EditedImage {
 
 /** Saving is done by the caller (upload or write to the vault); it throws to report a failure. */
 export type SaveHandler = (image: EditedImage, setStatus: (text: string) => void) => Promise<void>;
+
+/** Icons drawn by the plugin (registered with addIcon on load), so they never depend on Obsidian's icon set. */
+export const EDITOR_ICONS: Record<string, string> = {
+	"nis-mosaic":
+		'<rect x="10" y="10" width="80" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="8"/>' +
+		'<path d="M10 37h80M10 63h80M37 10v80M63 10v80" fill="none" stroke="currentColor" stroke-width="6"/>' +
+		'<path d="M14 14h23v23H14zM63 14h23v23H63zM37 37h26v26H37zM14 63h23v23H14zM63 63h23v23H63z" fill="currentColor" opacity="0.55"/>',
+};
+
+/** Set the first icon of the list that exists (icon names differ between Obsidian versions). */
+function setIconSafe(el: HTMLElement, names: string[]): void {
+	for (const name of names) {
+		setIcon(el, name);
+		if (el.querySelector("svg")) return;
+	}
+}
 
 const COLORS = ["#e03131", "#f08c00", "#fab005", "#2f9e44", "#1c7ed6", "#000000", "#ffffff"];
 const SIZE_LEVELS = [0.5, 1, 2];
@@ -90,7 +117,13 @@ export class ImageEditorModal extends Modal {
 	private stage!: HTMLDivElement;
 	private statusEl!: HTMLDivElement;
 	private textInput!: HTMLInputElement;
-	private cropBar!: HTMLDivElement;
+	private cropBox!: HTMLDivElement;
+	private cropGroup!: HTMLDivElement;
+	private cropSizeEl!: HTMLSpanElement;
+	private ratioBtns = new Map<string, HTMLButtonElement>();
+	private colorGroup!: HTMLDivElement;
+	private sizeGroup!: HTMLDivElement;
+	private infoEl!: HTMLDivElement;
 	private toolBtns = new Map<Tool, HTMLButtonElement>();
 	private colorBtns: HTMLButtonElement[] = [];
 	private sizeBtns: HTMLButtonElement[] = [];
@@ -100,8 +133,13 @@ export class ImageEditorModal extends Modal {
 	private scale = 1;
 	private draft: Obj | null = null;
 	private cropRect: Rect | null = null;
+	private cropRatio: number | null = null;
+	private cropRatioKey = "free";
+	private cropDrag: { handle: CropHandle; start: Pt; orig: Rect; moved: boolean } | null = null;
+	private prevTool: Tool = "arrow";
+	private accent = "#7c5cff";
 	private selected = -1;
-	private drag: { mode: "draw" | "move" | "crop"; x: number; y: number; orig?: Obj } | null = null;
+	private drag: { mode: "draw" | "move"; x: number; y: number; orig?: Obj } | null = null;
 	private textAt: { x: number; y: number; editIndex: number } | null = null;
 	private busy = false;
 	private escArmed = false;
@@ -137,6 +175,7 @@ export class ImageEditorModal extends Modal {
 		this.index--;
 		this.selected = -1;
 		this.escArmed = false;
+		this.resetCropBox();
 		this.refreshButtons();
 		this.fit();
 	}
@@ -146,6 +185,7 @@ export class ImageEditorModal extends Modal {
 		this.index++;
 		this.selected = -1;
 		this.escArmed = false;
+		this.resetCropBox();
 		this.refreshButtons();
 		this.fit();
 	}
@@ -173,11 +213,13 @@ export class ImageEditorModal extends Modal {
 		this.history = [{ base, objs: [] }];
 		this.index = 0;
 
+		this.accent = getComputedStyle(modalEl).getPropertyValue("--interactive-accent").trim() || this.accent;
+
 		const bar = contentEl.createDiv({ cls: "nis-ed-toolbar" });
-		const group = () => bar.createDiv({ cls: "nis-ed-group" });
-		const button = (parent: HTMLElement, icon: string, label: string, fn: () => void) => {
+		const group = (cls: string) => bar.createDiv({ cls: `nis-ed-group ${cls}` });
+		const button = (parent: HTMLElement, icon: string | string[], label: string, fn: () => void) => {
 			const b = parent.createEl("button", { cls: "nis-ed-btn clickable-icon", attr: { "aria-label": label } });
-			setIcon(b, icon);
+			setIconSafe(b, Array.isArray(icon) ? icon : [icon]);
 			b.addEventListener("click", (e) => {
 				e.preventDefault();
 				fn();
@@ -185,23 +227,24 @@ export class ImageEditorModal extends Modal {
 			return b;
 		};
 
-		const tools = group();
-		const toolDefs: Array<[Tool, string, string]> = [
-			["select", "mouse-pointer-2", t("toolSelect")],
-			["crop", "crop", t("toolCrop")],
-			["arrow", "move-up-right", t("toolArrow")],
-			["rect", "square", t("toolRect")],
-			["text", "type", t("toolText")],
-			["mosaic", "grid-3x3", t("toolMosaic")],
+		const tools = group("nis-ed-tools");
+		const toolDefs: Array<[Tool, string[], string]> = [
+			["select", ["mouse-pointer-2", "mouse-pointer"], t("toolSelect")],
+			["crop", ["crop"], t("toolCrop")],
+			["arrow", ["move-up-right", "arrow-up-right"], t("toolArrow")],
+			["rect", ["square"], t("toolRect")],
+			["text", ["type"], t("toolText")],
+			["mosaic", ["nis-mosaic"], t("toolMosaic")],
 		];
 		for (const [tool, icon, label] of toolDefs) {
 			this.toolBtns.set(tool, button(tools, icon, label, () => this.setTool(tool)));
 		}
 
-		const colors = group();
+		this.colorGroup = group("nis-ed-colors");
 		for (const c of COLORS) {
-			const b = colors.createEl("button", { cls: "nis-ed-swatch", attr: { "aria-label": `${t("color")} ${c}` } });
-			b.setCssProps({ "--nis-swatch": c });
+			const b = this.colorGroup.createEl("button", { cls: "nis-ed-swatch", attr: { "aria-label": `${t("color")} ${c}` } });
+			// the color sits on an inner element: themes style <button> backgrounds with high specificity
+			b.createSpan({ cls: "nis-ed-swatch-color" }).setCssProps({ "--nis-swatch": c });
 			b.addEventListener("click", () => {
 				this.color = c;
 				this.applyToSelection({ color: c });
@@ -210,10 +253,10 @@ export class ImageEditorModal extends Modal {
 			this.colorBtns.push(b);
 		}
 
-		const sizes = group();
+		this.sizeGroup = group("nis-ed-sizes");
 		const sizeLabels = [t("sizeThin"), t("sizeMedium"), t("sizeThick")];
 		SIZE_LEVELS.forEach((_, i) => {
-			const b = sizes.createEl("button", { cls: "nis-ed-size", attr: { "aria-label": sizeLabels[i] } });
+			const b = this.sizeGroup.createEl("button", { cls: "nis-ed-size", attr: { "aria-label": sizeLabels[i] } });
 			b.createSpan({ cls: `nis-ed-dot nis-ed-dot-${i}` });
 			b.addEventListener("click", () => {
 				this.sizeLevel = i;
@@ -223,21 +266,38 @@ export class ImageEditorModal extends Modal {
 			this.sizeBtns.push(b);
 		});
 
-		const transform = group();
-		button(transform, "rotate-ccw", t("rotateLeft"), () => this.rotate(-1));
-		button(transform, "rotate-cw", t("rotateRight"), () => this.rotate(1));
-		button(transform, "flip-horizontal-2", t("flip"), () => this.flip());
-
-		const hist = group();
-		this.undoBtn = button(hist, "undo-2", t("undo"), () => this.undo());
-		this.redoBtn = button(hist, "redo-2", t("redo"), () => this.redo());
+		// shown instead of colors and sizes while cropping
+		this.cropGroup = group("nis-ed-crop-group nis-hidden");
+		this.cropSizeEl = this.cropGroup.createSpan({ cls: "nis-ed-crop-size" });
+		const ratios: Array<[string, string]> = [
+			["free", t("cropFree")],
+			["original", t("cropOriginal")],
+			["1:1", "1:1"],
+			["4:3", "4:3"],
+			["16:9", "16:9"],
+		];
+		for (const [key, label] of ratios) {
+			const b = this.cropGroup.createEl("button", { cls: "nis-ed-chip", text: label });
+			b.addEventListener("click", () => this.setCropRatio(key));
+			this.ratioBtns.set(key, b);
+		}
+		this.cropGroup.createDiv({ cls: "nis-ed-divider" });
+		const cancelCrop = this.cropGroup.createEl("button", { cls: "nis-ed-chip", text: t("cancel") });
+		cancelCrop.addEventListener("click", () => this.cancelCrop());
+		const applyCrop = this.cropGroup.createEl("button", { cls: "nis-ed-chip nis-ed-apply mod-cta" });
+		setIconSafe(applyCrop.createSpan({ cls: "nis-ed-chip-icon" }), ["check"]);
+		applyCrop.createSpan({ text: t("applyCrop") });
+		applyCrop.addEventListener("click", () => this.applyCrop());
 
 		bar.createDiv({ cls: "nis-ed-spacer" });
-		const actions = bar.createDiv({ cls: "nis-ed-actions" });
-		const cancel = actions.createEl("button", { text: t("cancel") });
-		cancel.addEventListener("click", () => this.requestClose());
-		this.saveBtn = actions.createEl("button", { cls: "mod-cta", text: t("editSave") });
-		this.saveBtn.addEventListener("click", () => void this.save());
+		const transform = group("nis-ed-transform");
+		button(transform, ["rotate-ccw", "undo"], t("rotateLeft"), () => this.rotate(-1));
+		button(transform, ["rotate-cw", "redo"], t("rotateRight"), () => this.rotate(1));
+		button(transform, ["flip-horizontal-2", "flip-horizontal"], t("flip"), () => this.flip());
+
+		const hist = group("nis-ed-history");
+		this.undoBtn = button(hist, ["undo-2", "undo"], t("undo"), () => this.undo());
+		this.redoBtn = button(hist, ["redo-2", "redo"], t("redo"), () => this.redo());
 
 		this.stage = contentEl.createDiv({ cls: "nis-ed-stage" });
 		this.canvas = this.stage.createEl("canvas", { cls: "nis-ed-canvas" });
@@ -245,18 +305,26 @@ export class ImageEditorModal extends Modal {
 			cls: "nis-ed-text nis-hidden",
 			attr: { type: "text", placeholder: t("textPlaceholder") },
 		});
-		this.cropBar = this.stage.createDiv({ cls: "nis-ed-cropbar nis-hidden" });
-		const applyCrop = this.cropBar.createEl("button", { cls: "mod-cta", text: t("applyCrop") });
-		applyCrop.addEventListener("click", () => this.applyCrop());
-		const cancelCrop = this.cropBar.createEl("button", { text: t("cancel") });
-		cancelCrop.addEventListener("click", () => this.cancelCrop());
+		this.cropBox = this.stage.createDiv({ cls: "nis-ed-crop nis-hidden" });
+		const grid = this.cropBox.createDiv({ cls: "nis-ed-crop-grid" });
+		for (const line of ["v1", "v2", "h1", "h2"]) grid.createDiv({ cls: `nis-ed-crop-line nis-ed-crop-${line}` });
+		for (const h of CROP_HANDLES) this.cropBox.createDiv({ cls: "nis-ed-crop-h", attr: { "data-handle": h } });
 
-		this.statusEl = contentEl.createDiv({ cls: "nis-ed-status" });
+		const footer = contentEl.createDiv({ cls: "nis-ed-footer" });
+		this.statusEl = footer.createDiv({ cls: "nis-ed-status" });
+		this.infoEl = footer.createDiv({ cls: "nis-ed-info" });
+		const actions = footer.createDiv({ cls: "nis-ed-actions" });
+		const cancel = actions.createEl("button", { text: t("cancel") });
+		cancel.addEventListener("click", () => this.requestClose());
+		this.saveBtn = actions.createEl("button", { cls: "mod-cta", text: t("editSave") });
+		this.saveBtn.addEventListener("click", () => void this.save());
 
-		this.canvas.addEventListener("pointerdown", (e) => this.onDown(e));
-		this.canvas.addEventListener("pointermove", (e) => this.onMove(e));
-		this.canvas.addEventListener("pointerup", (e) => this.onUp(e));
-		this.canvas.addEventListener("dblclick", (e) => this.onDoubleClick(e));
+		this.stage.addEventListener("pointerdown", (e) => this.onDown(e));
+		this.stage.addEventListener("pointermove", (e) => this.onMove(e));
+		this.stage.addEventListener("pointerup", (e) => this.onUp(e));
+		this.stage.addEventListener("pointercancel", (e) => this.onUp(e));
+		// with the pointer captured by the stage, clicks are reported on the stage
+		this.stage.addEventListener("dblclick", (e) => this.onDoubleClick(e));
 		this.textInput.addEventListener("keydown", (e) => {
 			if (e.key === "Enter" && !e.isComposing) {
 				e.preventDefault();
@@ -297,7 +365,7 @@ export class ImageEditorModal extends Modal {
 		key([], "Delete", () => this.deleteSelected());
 		key([], "Backspace", () => this.deleteSelected());
 		key([], "Enter", () => {
-			if (this.cropRect) this.applyCrop();
+			if (this.tool === "crop") this.applyCrop();
 		});
 		const toolKeys: Record<string, Tool> = { v: "select", c: "crop", a: "arrow", r: "rect", t: "text", m: "mosaic" };
 		for (const [k, tool] of Object.entries(toolKeys)) key([], k, () => this.setTool(tool));
@@ -309,7 +377,7 @@ export class ImageEditorModal extends Modal {
 	 */
 	onEscapeKey(): void {
 		if (this.textAt) return this.cancelText();
-		if (this.cropRect) return this.cancelCrop();
+		if (this.tool === "crop") return this.cancelCrop();
 		if (this.selected >= 0) {
 			this.selected = -1;
 			this.render();
@@ -351,10 +419,14 @@ export class ImageEditorModal extends Modal {
 
 	private setTool(tool: Tool): void {
 		if (this.textAt) this.commitText();
-		if (tool !== "crop") this.cancelCrop();
+		if (tool === "crop" && this.tool === "crop") return;
+		if (tool === "crop") this.prevTool = this.tool;
 		this.tool = tool;
+		if (tool === "crop") this.enterCrop();
+		else this.exitCrop();
 		if (tool !== "select") this.selected = -1;
 		this.canvas.toggleClass("is-select", tool === "select");
+		this.canvas.toggleClass("is-crop", tool === "crop");
 		this.setStatus(tool === "crop" ? t("cropHint") : "");
 		this.refreshButtons();
 		this.render();
@@ -364,6 +436,13 @@ export class ImageEditorModal extends Modal {
 		for (const [tool, b] of this.toolBtns) b.toggleClass("is-active", tool === this.tool);
 		this.colorBtns.forEach((b, i) => b.toggleClass("is-active", COLORS[i] === this.color));
 		this.sizeBtns.forEach((b, i) => b.toggleClass("is-active", i === this.sizeLevel));
+		const cropping = this.tool === "crop";
+		this.colorGroup?.toggleClass("nis-hidden", cropping);
+		this.sizeGroup?.toggleClass("nis-hidden", cropping);
+		this.cropGroup?.toggleClass("nis-hidden", !cropping);
+		const sel = this.tool === "select" ? this.state.objs[this.selected] : undefined;
+		// mosaic has no color
+		this.colorGroup?.toggleClass("is-inactive", this.tool === "mosaic" || sel?.kind === "mosaic");
 		this.undoBtn?.toggleClass("is-disabled", this.index <= 0);
 		this.redoBtn?.toggleClass("is-disabled", this.index >= this.history.length - 1);
 	}
@@ -373,15 +452,18 @@ export class ImageEditorModal extends Modal {
 	private fit(): void {
 		if (!this.stage) return;
 		const b = this.state.base;
-		const sw = this.stage.clientWidth - 24;
-		const sh = this.stage.clientHeight - 24;
+		// leave room around the picture for the crop handles
+		const sw = this.stage.clientWidth - 48;
+		const sh = this.stage.clientHeight - 48;
 		this.scale = Math.max(0.02, Math.min(1, sw / b.width, sh / b.height));
 		const win = this.canvas.ownerDocument.defaultView ?? window;
 		const dpr = win.devicePixelRatio || 1;
 		this.canvas.width = Math.max(1, Math.round(b.width * this.scale * dpr));
 		this.canvas.height = Math.max(1, Math.round(b.height * this.scale * dpr));
 		this.canvas.setCssStyles({ width: `${b.width * this.scale}px`, height: `${b.height * this.scale}px` });
+		this.infoEl?.setText(`${b.width} × ${b.height} px · ${Math.round(this.scale * 100)}%`);
 		this.render();
+		this.updateCrop();
 	}
 
 	private render(): void {
@@ -397,29 +479,26 @@ export class ImageEditorModal extends Modal {
 		if (this.draft) objs.push(this.draft);
 		this.paint(ctx, this.state.base, objs);
 
-		const lw = 1.5 / this.scale;
 		if (this.selected >= 0 && this.state.objs[this.selected]) {
 			const r = this.bounds(ctx, this.state.objs[this.selected]);
+			const pad = 5 / this.scale;
 			ctx.save();
-			ctx.setLineDash([6 / this.scale, 4 / this.scale]);
-			ctx.lineWidth = lw;
-			ctx.strokeStyle = "#1c7ed6";
-			ctx.strokeRect(r.x - 4 / this.scale, r.y - 4 / this.scale, r.w + 8 / this.scale, r.h + 8 / this.scale);
-			ctx.restore();
-		}
-		if (this.cropRect) {
-			const c = normRect(this.cropRect);
-			const { width: W, height: H } = this.state.base;
-			ctx.save();
-			ctx.fillStyle = "rgba(0,0,0,0.5)";
-			ctx.beginPath();
-			ctx.rect(0, 0, W, H);
-			ctx.rect(c.x, c.y, c.w, c.h);
-			ctx.fill("evenodd");
-			ctx.setLineDash([6 / this.scale, 4 / this.scale]);
-			ctx.lineWidth = lw;
-			ctx.strokeStyle = "#fff";
-			ctx.strokeRect(c.x, c.y, c.w, c.h);
+			ctx.lineWidth = 1.5 / this.scale;
+			ctx.strokeStyle = this.accent;
+			ctx.setLineDash([5 / this.scale, 3 / this.scale]);
+			ctx.strokeRect(r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad);
+			ctx.setLineDash([]);
+			const k = 7 / this.scale;
+			ctx.fillStyle = "#fff";
+			for (const [cx, cy] of [
+				[r.x - pad, r.y - pad],
+				[r.x + r.w + pad, r.y - pad],
+				[r.x - pad, r.y + r.h + pad],
+				[r.x + r.w + pad, r.y + r.h + pad],
+			]) {
+				ctx.fillRect(cx - k / 2, cy - k / 2, k, k);
+				ctx.strokeRect(cx - k / 2, cy - k / 2, k, k);
+			}
 			ctx.restore();
 		}
 	}
@@ -525,13 +604,12 @@ export class ImageEditorModal extends Modal {
 
 	// ── pointer interaction ────────────────────────────────────────────
 
-	private toImage(e: { clientX: number; clientY: number }): { x: number; y: number } {
+	private toImage(e: { clientX: number; clientY: number }, clampToImage = true): Pt {
 		const r = this.canvas.getBoundingClientRect();
 		const b = this.state.base;
-		return {
-			x: Math.max(0, Math.min(b.width, ((e.clientX - r.left) / r.width) * b.width)),
-			y: Math.max(0, Math.min(b.height, ((e.clientY - r.top) / r.height) * b.height)),
-		};
+		const x = ((e.clientX - r.left) / r.width) * b.width;
+		const y = ((e.clientY - r.top) / r.height) * b.height;
+		return clampToImage ? { x: clamp(x, 0, b.width), y: clamp(y, 0, b.height) } : { x, y };
 	}
 
 	private hit(x: number, y: number): number {
@@ -551,22 +629,25 @@ export class ImageEditorModal extends Modal {
 
 	private onDown(e: PointerEvent): void {
 		if (e.button !== 0 || this.busy) return;
+		const target = e.target as HTMLElement;
+		if (this.tool === "crop") {
+			if (target === this.textInput) return;
+			this.startCropDrag(e, target);
+			return;
+		}
+		if (target !== this.canvas) return;
 		if (this.textAt) this.commitText();
 		const p = this.toImage(e);
-		this.canvas.setPointerCapture(e.pointerId);
+		this.stage.setPointerCapture(e.pointerId);
 		const u = this.unit();
 		switch (this.tool) {
 			case "select": {
 				this.selected = this.hit(p.x, p.y);
 				if (this.selected >= 0) this.drag = { mode: "move", x: p.x, y: p.y, orig: this.state.objs[this.selected] };
+				this.refreshButtons();
 				this.render();
 				return;
 			}
-			case "crop":
-				this.cropRect = { x: p.x, y: p.y, w: 0, h: 0 };
-				this.cropBar.addClass("nis-hidden");
-				this.drag = { mode: "crop", x: p.x, y: p.y };
-				return;
 			case "arrow":
 				this.draft = { kind: "arrow", x1: p.x, y1: p.y, x2: p.x, y2: p.y, color: this.color, width: Math.round(3 * u) };
 				break;
@@ -578,7 +659,7 @@ export class ImageEditorModal extends Modal {
 				break;
 			case "text":
 				e.preventDefault(); // keep the focus in the text box that opens now
-				this.canvas.releasePointerCapture(e.pointerId);
+				this.stage.releasePointerCapture(e.pointerId);
 				this.startText(p.x, p.y, -1);
 				return;
 		}
@@ -586,11 +667,13 @@ export class ImageEditorModal extends Modal {
 	}
 
 	private onMove(e: PointerEvent): void {
+		if (this.cropDrag) {
+			this.dragCrop(e);
+			return;
+		}
 		if (!this.drag) return;
 		const p = this.toImage(e);
-		if (this.drag.mode === "crop" && this.cropRect) {
-			this.cropRect = { x: this.drag.x, y: this.drag.y, w: p.x - this.drag.x, h: p.y - this.drag.y };
-		} else if (this.drag.mode === "draw" && this.draft) {
+		if (this.drag.mode === "draw" && this.draft) {
 			if (this.draft.kind === "arrow") this.draft = { ...this.draft, x2: p.x, y2: p.y };
 			else if (this.draft.kind !== "text") this.draft = { ...this.draft, w: p.x - this.drag.x, h: p.y - this.drag.y };
 		} else if (this.drag.mode === "move" && this.drag.orig) {
@@ -606,22 +689,14 @@ export class ImageEditorModal extends Modal {
 	}
 
 	private onUp(e: PointerEvent): void {
+		if (this.cropDrag) {
+			this.endCropDrag();
+			return;
+		}
 		const drag = this.drag;
 		this.drag = null;
 		if (!drag) return;
 		const p = this.toImage(e);
-		if (drag.mode === "crop") {
-			const c = this.cropRect ? normRect(this.cropRect) : null;
-			if (!c || c.w < 4 || c.h < 4) {
-				this.cropRect = null;
-				this.render();
-				return;
-			}
-			this.cropRect = c;
-			this.cropBar.removeClass("nis-hidden");
-			this.render();
-			return;
-		}
 		if (drag.mode === "move" && drag.orig) {
 			const moved = this.state.objs[this.selected];
 			// restore the pre-move state, then push the move as its own undoable step
@@ -645,6 +720,7 @@ export class ImageEditorModal extends Modal {
 	}
 
 	private onDoubleClick(e: MouseEvent): void {
+		if (this.tool === "crop" || (e.target !== this.canvas && e.target !== this.stage)) return;
 		const p = this.toImage(e);
 		const i = this.hit(p.x, p.y);
 		const o = i >= 0 ? this.state.objs[i] : null;
@@ -658,12 +734,10 @@ export class ImageEditorModal extends Modal {
 		const size = existing?.kind === "text" ? existing.size : Math.round(16 * this.unit());
 		const color = existing?.kind === "text" ? existing.color : this.color;
 		this.textAt = { x, y, editIndex };
-		const cr = this.canvas.getBoundingClientRect();
-		const sr = this.stage.getBoundingClientRect();
 		this.textInput.value = existing?.kind === "text" ? existing.text : "";
 		this.textInput.setCssStyles({
-			left: `${cr.left - sr.left + x * this.scale}px`,
-			top: `${cr.top - sr.top + y * this.scale}px`,
+			left: `${this.canvas.offsetLeft + x * this.scale}px`,
+			top: `${this.canvas.offsetTop + y * this.scale}px`,
 			fontSize: `${Math.max(12, size * this.scale)}px`,
 			color,
 		});
@@ -732,9 +806,194 @@ export class ImageEditorModal extends Modal {
 		return c;
 	}
 
-	private applyCrop(): void {
-		const r = this.cropRect ? normRect(this.cropRect) : null;
+	// ── crop box ───────────────────────────────────────────────────────
+
+	private fullRect(): Rect {
+		return { x: 0, y: 0, w: this.state.base.width, h: this.state.base.height };
+	}
+
+	private isFullCrop(): boolean {
+		const r = this.cropRect;
+		const { width: W, height: H } = this.state.base;
+		return !!r && r.x < 0.5 && r.y < 0.5 && r.w > W - 1 && r.h > H - 1;
+	}
+
+	/** Entering crop mode: the box starts as the whole picture, ready to be dragged in from any side. */
+	private enterCrop(): void {
+		this.cropRect = this.fullRect();
+		this.cropRatio = null;
+		this.cropRatioKey = "free";
+		this.updateCrop();
+	}
+
+	private exitCrop(): void {
+		this.cropRect = null;
+		this.cropDrag = null;
+		this.updateCrop();
+	}
+
+	/** After the picture changed size (rotate, undo…), start the box again from the whole picture. */
+	private resetCropBox(): void {
+		if (this.tool !== "crop") return;
+		this.cropRect = this.fullRect();
+		if (this.cropRatio) this.setCropRatio(this.cropRatioKey);
+		this.updateCrop();
+	}
+
+	private ratioOf(key: string): number | null {
+		if (key === "free") return null;
+		if (key === "original") return this.state.base.width / this.state.base.height;
+		const [a, b] = key.split(":").map(Number);
+		return a > 0 && b > 0 ? a / b : null;
+	}
+
+	/** Pick a fixed proportion: the largest box of that shape that fits, centred where the box is now. */
+	private setCropRatio(key: string): void {
+		this.cropRatioKey = key;
+		this.cropRatio = this.ratioOf(key);
+		const ratio = this.cropRatio;
+		const r = this.cropRect ?? this.fullRect();
+		if (ratio) {
+			const { width: W, height: H } = this.state.base;
+			let w = W;
+			let h = W / ratio;
+			if (h > H) {
+				h = H;
+				w = H * ratio;
+			}
+			const cx = r.x + r.w / 2;
+			const cy = r.y + r.h / 2;
+			this.cropRect = { x: clamp(cx - w / 2, 0, W - w), y: clamp(cy - h / 2, 0, H - h), w, h };
+		}
+		this.updateCrop();
+	}
+
+	/** Place the crop box (an element over the canvas, so its handles may stick out past the picture). */
+	private updateCrop(): void {
+		if (!this.cropBox) return;
+		const r = this.cropRect;
+		this.cropBox.toggleClass("nis-hidden", !r);
 		if (!r) return;
+		this.cropBox.setCssStyles({
+			left: `${this.canvas.offsetLeft + r.x * this.scale}px`,
+			top: `${this.canvas.offsetTop + r.y * this.scale}px`,
+			width: `${r.w * this.scale}px`,
+			height: `${r.h * this.scale}px`,
+		});
+		this.cropBox.toggleClass("is-locked", this.cropRatio !== null);
+		this.cropBox.toggleClass("is-full", this.isFullCrop());
+		this.cropBox.toggleClass("is-dragging", !!this.cropDrag?.moved);
+		this.cropSizeEl.setText(`${Math.round(r.w)} × ${Math.round(r.h)}`);
+		for (const [key, b] of this.ratioBtns) b.toggleClass("is-active", key === this.cropRatioKey);
+	}
+
+	private startCropDrag(e: PointerEvent, target: HTMLElement): void {
+		const r = this.cropRect ?? this.fullRect();
+		const handle = target.dataset?.handle as CropHandle | undefined;
+		let mode: CropHandle;
+		if (handle) mode = handle;
+		else if (target === this.cropBox && !this.isFullCrop()) mode = "move";
+		else mode = "new"; // on the picture outside the box (or anywhere while the box is the whole picture)
+		e.preventDefault();
+		this.stage.setPointerCapture(e.pointerId);
+		const start = mode === "new" ? this.toImage(e) : this.toImage(e, false);
+		this.cropDrag = { handle: mode, start, orig: { ...r }, moved: false };
+	}
+
+	private dragCrop(e: PointerEvent): void {
+		const d = this.cropDrag;
+		if (!d) return;
+		const { width: W, height: H } = this.state.base;
+		const p = d.handle === "new" ? this.toImage(e) : this.toImage(e, false);
+		const dx = p.x - d.start.x;
+		const dy = p.y - d.start.y;
+		if (!d.moved && Math.hypot(dx, dy) * this.scale < 3) return;
+		d.moved = true;
+		const o = d.orig;
+		const min = Math.min(W, H, Math.max(2, 24 / this.scale));
+		const corner = d.handle.length === 2;
+		// a fixed proportion, or Shift: corners keep the box's shape, a new box is square
+		let ratio = this.cropRatio;
+		if (!ratio && e.shiftKey) ratio = corner ? o.w / o.h : d.handle === "new" ? 1 : null;
+		let r: Rect;
+		switch (d.handle) {
+			case "move":
+				r = { ...o, x: clamp(o.x + dx, 0, W - o.w), y: clamp(o.y + dy, 0, H - o.h) };
+				break;
+			case "new":
+				r = this.boxFrom(d.start.x, d.start.y, p.x, p.y, ratio, 1);
+				break;
+			case "n": {
+				const y = clamp(o.y + dy, 0, o.y + o.h - min);
+				r = { x: o.x, y, w: o.w, h: o.y + o.h - y };
+				break;
+			}
+			case "s":
+				r = { ...o, h: clamp(o.y + o.h + dy, o.y + min, H) - o.y };
+				break;
+			case "w": {
+				const x = clamp(o.x + dx, 0, o.x + o.w - min);
+				r = { x, y: o.y, w: o.x + o.w - x, h: o.h };
+				break;
+			}
+			case "e":
+				r = { ...o, w: clamp(o.x + o.w + dx, o.x + min, W) - o.x };
+				break;
+			default: {
+				// corner: the opposite corner stays put
+				const west = d.handle.includes("w");
+				const north = d.handle.includes("n");
+				const ax = west ? o.x + o.w : o.x;
+				const ay = north ? o.y + o.h : o.y;
+				const px = (west ? o.x : o.x + o.w) + dx;
+				const py = (north ? o.y : o.y + o.h) + dy;
+				r = this.boxFrom(ax, ay, px, py, ratio, min, west ? -1 : 1, north ? -1 : 1);
+			}
+		}
+		this.cropRect = r;
+		this.updateCrop();
+	}
+
+	private endCropDrag(): void {
+		const d = this.cropDrag;
+		this.cropDrag = null;
+		// a click (or a tiny box) outside the box keeps the box as it was
+		if (d && d.handle === "new" && (!d.moved || !this.cropRect || this.cropRect.w * this.scale < 6 || this.cropRect.h * this.scale < 6)) {
+			this.cropRect = d.orig;
+		}
+		this.updateCrop();
+	}
+
+	/** A box from a fixed corner (ax, ay) towards (px, py), kept inside the picture, optionally with a fixed proportion. */
+	private boxFrom(ax: number, ay: number, px: number, py: number, ratio: number | null, min: number, fx?: 1 | -1, fy?: 1 | -1): Rect {
+		const { width: W, height: H } = this.state.base;
+		const sx = fx ?? (px >= ax ? 1 : -1);
+		const sy = fy ?? (py >= ay ? 1 : -1);
+		const maxW = sx > 0 ? W - ax : ax;
+		const maxH = sy > 0 ? H - ay : ay;
+		let w = clamp((px - ax) * sx, Math.min(min, maxW), maxW);
+		let h = clamp((py - ay) * sy, Math.min(min, maxH), maxH);
+		if (ratio) {
+			if (w / h > ratio) w = h * ratio;
+			else h = w / ratio;
+			if (w < min || h < min) {
+				const k = Math.max(min / w, min / h);
+				w = Math.min(w * k, maxW);
+				h = Math.min(h * k, maxH);
+				if (w / h > ratio) w = h * ratio;
+				else h = w / ratio;
+			}
+		}
+		return { x: sx > 0 ? ax : ax - w, y: sy > 0 ? ay : ay - h, w, h };
+	}
+
+	private applyCrop(): void {
+		const r = this.cropRect;
+		if (!r) return;
+		if (this.isFullCrop()) {
+			this.setTool(this.prevTool);
+			return;
+		}
 		const flat = this.flatten();
 		const x = Math.round(r.x);
 		const y = Math.round(r.y);
@@ -743,22 +1002,18 @@ export class ImageEditorModal extends Modal {
 		const c = newCanvas(flat.ownerDocument, w, h);
 		ctx2d(c).drawImage(flat, x, y, w, h, 0, 0, w, h);
 		this.cropRect = null;
-		this.cropBar.addClass("nis-hidden");
 		this.selected = -1;
 		this.push({ base: c, objs: [] });
+		this.setTool(this.prevTool);
 		this.fit();
-		this.setStatus("");
 	}
 
+	/** Leave crop mode without changing the picture. */
 	private cancelCrop(): void {
-		if (!this.cropRect) return;
-		this.cropRect = null;
-		this.cropBar?.addClass("nis-hidden");
-		this.render();
+		if (this.tool === "crop") this.setTool(this.prevTool);
 	}
 
 	private rotate(dir: 1 | -1): void {
-		this.cancelCrop();
 		const flat = this.flatten();
 		const c = newCanvas(flat.ownerDocument, flat.height, flat.width);
 		const ctx = ctx2d(c);
@@ -767,11 +1022,11 @@ export class ImageEditorModal extends Modal {
 		ctx.drawImage(flat, -flat.width / 2, -flat.height / 2);
 		this.selected = -1;
 		this.push({ base: c, objs: [] });
+		this.resetCropBox();
 		this.fit();
 	}
 
 	private flip(): void {
-		this.cancelCrop();
 		const flat = this.flatten();
 		const c = newCanvas(flat.ownerDocument, flat.width, flat.height);
 		const ctx = ctx2d(c);
@@ -780,6 +1035,7 @@ export class ImageEditorModal extends Modal {
 		ctx.drawImage(flat, 0, 0);
 		this.selected = -1;
 		this.push({ base: c, objs: [] });
+		this.resetCropBox();
 	}
 
 	// ── save ───────────────────────────────────────────────────────────
