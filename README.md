@@ -166,6 +166,7 @@ JPEG、WebP 保存后仍是原格式，其他格式保存为 PNG。上传网络�
 
 If you find this plugin useful and would like to support its development, you can sponsor me via WeChat or Alipay. Any amount is welcome, thank you!
 Please also help spread the word by sharing about the plugin on Twitter, Reddit, or any other social media platform you regularly use.
+
 如果这个插件对你有帮助，欢迎通过微信或支付宝赞助支持，金额随意，谢谢！
 
 <p align="center">
