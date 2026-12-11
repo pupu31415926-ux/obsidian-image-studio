@@ -13,7 +13,9 @@
  */
 body {
 	--nis-row-gap: 12px;
-	--nis-wrap-gap: 1.2em;
+	/* Text-wrap spacing; the plugin's settings override these on <body> */
+	--nis-wrap-gap-x: 20px;
+	--nis-wrap-gap-y: 8px;
 }
 
 /* Host shrink-wrapped around the image, so it can be moved and its caption matches its width */
@@ -54,17 +56,18 @@ body {
 .nis-align-wrap-right:not(#nis) {
 	display: block !important;
 	max-width: 100%;
-	margin-top: 4px !important;
-	margin-bottom: 8px !important;
+	/* vertical gap: full below the image (text after it), half above (text before it) */
+	margin-top: calc(var(--nis-wrap-gap-y) / 2) !important;
+	margin-bottom: var(--nis-wrap-gap-y) !important;
 }
 .nis-align-wrap-left:not(#nis) {
 	float: left;
 	margin-left: 0 !important;
-	margin-right: var(--nis-wrap-gap) !important;
+	margin-right: var(--nis-wrap-gap-x) !important;
 }
 .nis-align-wrap-right:not(#nis) {
 	float: right;
-	margin-left: var(--nis-wrap-gap) !important;
+	margin-left: var(--nis-wrap-gap-x) !important;
 	margin-right: 0 !important;
 }
 

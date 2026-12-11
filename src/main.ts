@@ -597,6 +597,7 @@ export default class ImageStudioPlugin extends Plugin {
 		this.docs.forEach((d) => {
 			this.decorator?.strip(d);
 			d.body.classList.remove("nis-resizing");
+			d.body.setCssProps({ "--nis-wrap-gap-x": "", "--nis-wrap-gap-y": "" });
 		});
 		if (this.scanTimer != null) window.clearTimeout(this.scanTimer);
 	}
@@ -611,8 +612,18 @@ export default class ImageStudioPlugin extends Plugin {
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
 		this.applyLanguage();
+		this.applySpacing();
 		this.decorator.invalidateAll();
 		this.scheduleScan();
+	}
+
+	/** Text-wrap spacing from settings → CSS variables on every window's <body> (styles.css uses them). */
+	private applySpacing(): void {
+		const props = {
+			"--nis-wrap-gap-x": `${this.settings.wrapGapX}px`,
+			"--nis-wrap-gap-y": `${this.settings.wrapGapY}px`,
+		};
+		this.docs.forEach((d) => d.body?.setCssProps(props));
 	}
 
 	/** Switch the interface language: rebuild the hover toolbar so its labels follow. */
@@ -629,6 +640,7 @@ export default class ImageStudioPlugin extends Plugin {
 	private attachDocument(doc: Document): void {
 		if (this.docs.has(doc)) return;
 		this.docs.add(doc);
+		this.applySpacing();
 		const win = doc.defaultView ?? window;
 
 		this.registerDomEvent(doc, "mouseover", (e: MouseEvent) => {

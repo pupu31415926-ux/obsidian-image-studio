@@ -10,6 +10,10 @@ export interface ImageStudioSettings {
 	defaultAlign: "left" | "center";
 	showCaptions: boolean;
 	dblClickZoom: boolean;
+	/** Text wrap: space between a floated image and the text beside it (px) */
+	wrapGapX: number;
+	/** Text wrap: space between a floated image and the text below it (px) */
+	wrapGapY: number;
 	language: LanguageSetting;
 }
 
@@ -21,6 +25,8 @@ export const DEFAULT_SETTINGS: ImageStudioSettings = {
 	defaultAlign: "left",
 	showCaptions: true,
 	dblClickZoom: false,
+	wrapGapX: 20,
+	wrapGapY: 8,
 	language: "auto",
 };
 
@@ -56,6 +62,16 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 					defaultValue: d.defaultAlign,
 					options: { left: t("left"), center: t("center") },
 				},
+			},
+			{
+				name: t("sWrapGapX"),
+				desc: t("sWrapGapXDesc"),
+				control: { type: "slider", key: "wrapGapX", min: 0, max: 80, step: 2, defaultValue: d.wrapGapX },
+			},
+			{
+				name: t("sWrapGapY"),
+				desc: t("sWrapGapYDesc"),
+				control: { type: "slider", key: "wrapGapY", min: 0, max: 60, step: 2, defaultValue: d.wrapGapY },
 			},
 			{ name: t("sCaptions"), desc: t("sCaptionsDesc"), control: { type: "toggle", key: "showCaptions", defaultValue: d.showCaptions } },
 			{ name: t("sDblClick"), desc: t("sDblClickDesc"), control: { type: "toggle", key: "dblClickZoom", defaultValue: d.dblClickZoom } },
@@ -126,6 +142,16 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 					.setValue(s.defaultAlign)
 					.onChange(async (v) => ((s.defaultAlign = v as "left" | "center"), await save())),
 			);
+
+		new Setting(containerEl)
+			.setName(t("sWrapGapX"))
+			.setDesc(t("sWrapGapXDesc"))
+			.addSlider((sl) => sl.setLimits(0, 80, 2).setValue(s.wrapGapX).onChange(async (v) => ((s.wrapGapX = v), await save())));
+
+		new Setting(containerEl)
+			.setName(t("sWrapGapY"))
+			.setDesc(t("sWrapGapYDesc"))
+			.addSlider((sl) => sl.setLimits(0, 60, 2).setValue(s.wrapGapY).onChange(async (v) => ((s.wrapGapY = v), await save())));
 
 		new Setting(containerEl)
 			.setName(t("sCaptions"))
