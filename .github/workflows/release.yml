@@ -1,5 +1,5 @@
-# Builds main.js from src/, checks it with Obsidian's review rules, attests the files
-# (build provenance) and attaches main.js, manifest.json and styles.css to the GitHub release.
+# Builds main.js from src/, checks it with Obsidian's review rules, attaches main.js,
+# manifest.json and styles.css to the GitHub release, then attests the files (build provenance).
 #
 # Normal use: create and publish a release on GitHub with a tag that matches
 # "version" in manifest.json (for example 1.4.0). No need to attach files by hand.
@@ -46,7 +46,7 @@ jobs:
           fi
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -60,15 +60,33 @@ jobs:
       - name: Type-check and build main.js
         run: npm run build
 
+      # Upload first: the release must get its files even if signing below fails.
+      - name: Attach files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" main.js manifest.json styles.css --clobber
+
+      # Signing goes through Sigstore's public transparency log, which now and then answers
+      # with a temporary server error ("error creating tlog entry - (500)"). Try once more.
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        id: attest
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v3
         with:
           subject-path: |
             main.js
             manifest.json
             styles.css
 
-      - name: Attach files to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" main.js manifest.json styles.css --clobber
+      - name: Wait before trying the attestation again
+        if: steps.attest.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest build provenance (second try)
+        if: steps.attest.outcome == 'failure'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
