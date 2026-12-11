@@ -62,3 +62,8 @@ export function currentLanguage(): Language {
 export function t(key: Key): string {
 	return DICTS[currentLanguage()][key] ?? en[key];
 }
+
+/** Translated text with `{msg}` filled in. */
+export function tf(key: Key, msg: string): string {
+	return t(key).replace("{msg}", msg);
+}

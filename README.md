@@ -1,8 +1,8 @@
 # Image Studio
 
-Make images in Obsidian feel like images in Notion: drag the edges to resize, set an exact size that keeps proportions, align left, center or right, wrap text around an image, add captions, put images side by side, and view them full size. Everything is saved in the image link, so your notes stay plain Markdown.
+Make images in Obsidian feel like images in Notion: drag the edges to resize, set an exact size that keeps proportions, align left, center or right, wrap text around an image, add captions, put images side by side, and view them full size. You can also crop, rotate and annotate an image — including images hosted online, which are uploaded again with PicGo. Everything is saved in the image link, so your notes stay plain Markdown.
 
-让 Obsidian 里的图片拥有 Notion 般的体验：拖动边缘调整大小、按比例输入精确尺寸、靠左 / 居中 / 靠右、文字环绕、图片标题（图注）、多图并排，以及查看原图。所有设置都保存在图片链接里，笔记仍保持纯 Markdown 格式。
+让 Obsidian 里的图片拥有 Notion 般的体验：拖动边缘调整大小、按比例输入精确尺寸、靠左 / 居中 / 靠右、文字环绕、图片标题（图注）、多图并排，以及查看原图；还可以裁剪、旋转和标注图片，网络图片（图床）编辑后通过 PicGo 重新上传。所有设置都保存在图片链接里，笔记仍保持纯 Markdown 格式。
 
 Interface languages: English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Русский, Português. By default it follows Obsidian's language; you can pick one in the plugin's settings.
 
@@ -18,10 +18,26 @@ Interface languages: English, 简体中文, 繁體中文, 日本語, 한국어, 
 ### Hover toolbar
 Hover an image to show the toolbar at its top-left corner (Obsidian's own image buttons at the top-right stay free):
 - **Align left / center / right** relative to the width of the note. Click the active button again to clear it.
-- **Float left / right with text wrap**: the image floats and the following text flows beside it, blog-style. Text can start on the image's own line. Wide images are shrunk to about 45 % of the line when you switch it on.
+- **Float left / right with text wrap**: the image floats and the following text flows beside it, blog-style. Text can start on the image's own line. Wide images are shrunk to about 45 % of the line when you switch it on. The horizontal and vertical spacing between image and text are set in the plugin's settings.
 - **Caption**: shown directly under the image, centered and wrapped to the image's width. Click a caption to edit it. Images have no caption until you add one; plain alt text such as a file name or "Untitled" is never shown as a caption.
+- **Edit image** (pencil): crop, rotate, annotate — see below.
 - **Size**: the proportional size dialog described above.
 - **More (⋯)**: view full size, fit to width, original size, copy image, copy embed, open in a new tab, copy debug info.
+
+### Edit the image itself
+The pencil button (also in the ⋯ menu) opens an editor:
+
+- **Crop** (C), **rotate** left / right, **flip**.
+- Annotate with **arrows** (A), **boxes** (R), **text** (T) and **mosaic** (M) to hide details. Seven colors and three sizes.
+- **Select** (V) an annotation to move it, recolor it, resize it or delete it (Delete). Double-click a text to change it.
+- Undo / redo with Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Ctrl+Y). Esc cancels the current step; with unsaved changes you are asked first.
+
+Saving never overwrites the original. The edited picture is saved as a new image named `<name>-edit-xxxxx` and the link is pointed at it, keeping alignment, caption and width:
+
+- **Images in your vault** are saved next to the original.
+- **Online images** (`![](https://…)`, for example an image-hosting repository on GitHub) are uploaded through **PicGo** or **PicList** running on your computer, with the image host you already set up there. The plugin never sees your token. Turn on PicGo's server (PicGo → Settings → Server, default port 36677). Links to a GitHub page (`github.com/…/blob/…`) are downloaded from `raw.githubusercontent.com`.
+
+JPEG and WebP stay JPEG and WebP; other formats are saved as PNG. Uploading online images needs the desktop app.
 
 ### Side by side
 Put several images on one line, separated by spaces:
@@ -55,13 +71,15 @@ The parts after the file name are `[alignment] | [caption] | [width]`, each opti
 
 ## Settings
 
-Language (same as Obsidian, or any of the 10 above) · Resize handles · Hover toolbar · Snap step · Minimum width · Default alignment (left or center) · Show captions · Double-click to view full size
+Language (same as Obsidian, or any of the 10 above) · Resize handles · Hover toolbar · Snap step · Minimum width · Default alignment (left or center) · Text wrap horizontal / vertical spacing · Show captions · Double-click to view full size · Upload server for edited online images (PicGo / PicList address)
 
 ## Limitations
 
 - In Live Preview, captions are not shown for external images (`![](https://…)`), because Obsidian gives them no container. They are shown in Reading view and in PDF exports.
 - Text wrap in Live Preview uses floating images inside the editor. Clicking or moving the cursor right next to a wrapped image can be slightly off. Reading view and PDF exports are not affected.
 - Other Markdown apps show the alignment and caption words as the image's alt text.
+- The image editor works with raster images (PNG, JPEG, WebP, GIF, BMP). Animated GIFs keep only the first frame. SVG images are saved as PNG.
+- A new edited image is created each time; the previous version stays in your vault or on your image host.
 
 ## Installation
 
@@ -91,7 +109,7 @@ Publishing a GitHub release builds and attaches `main.js`, `manifest.json` and `
 
 ## Privacy
 
-The plugin makes no network requests and collects no data. *Copy debug info* only copies a description of an image's layout to your clipboard when you choose it.
+The plugin collects no data. It uses the network only when you edit an online image: it downloads that image from its own address, and on saving it sends the edited file to the PicGo / PicList server on your computer (default `http://127.0.0.1:36677/upload`), which uploads it to your image host. While uploading, a temporary copy is written to the plugin's folder and deleted afterwards. *Copy debug info* only copies a description of an image's layout to your clipboard when you choose it.
 
 *This plugin is not affiliated with or endorsed by Notion Labs, Inc.*
 
@@ -107,10 +125,23 @@ The plugin makes no network requests and collects no data. *Copy debug info* onl
 
 **悬浮工具栏**（图片左上角，不遮挡 Obsidian 自带的右上角按钮）：
 - 靠左 / 居中 / 靠右：以整个编辑区宽度为准。再点一次当前按钮可取消对齐。
-- 靠左 / 靠右 · 文字环绕：图片浮动，后面的文字排在图片旁边，形成图文混排；文字可以从图片所在的同一行开始写。开启时过宽的图片会自动缩到约 45% 行宽。
+- 靠左 / 靠右 · 文字环绕：图片浮动，后面的文字排在图片旁边，形成图文混排；文字可以从图片所在的同一行开始写。开启时过宽的图片会自动缩到约 45% 行宽。图片与文字之间的水平、垂直间距可在插件设置中调整。
 - 图注：显示在图片正下方，按图片宽度居中、换行；点击图注即可修改。图片默认没有图注，文件名、"Untitled" 这类默认替代文字不会被当成图注。
+- 编辑图片（铅笔）：裁剪、旋转、标注，见下文。
 - 尺寸：上面的等比例尺寸设置。
 - 更多（⋯）：查看原图、铺满宽度、原始尺寸、复制图片、复制嵌入链接、在新标签页打开、复制调试信息。
+
+**编辑图片**：点工具栏的铅笔按钮（「更多」菜单里也有）打开编辑器：
+- 裁剪（C）、向左 / 向右旋转、水平翻转。
+- 标注：箭头（A）、方框（R）、文字（T）、马赛克（M，用来遮挡信息），7 种颜色、3 种粗细。
+- 选择（V）已有的标注可以拖动、改颜色、改粗细或按 Delete 删除；双击文字可修改。
+- Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Shift+Z（或 Ctrl+Y）重做。Esc 先取消当前操作；有未保存的修改时，关闭前会先提示。
+
+保存时不会覆盖原图，而是另存为新图片（文件名为「原名-edit-xxxxx」），并把链接改指向新图片，对齐方式、图注和宽度保持不变：
+- **库内图片**：保存在原图旁边。
+- **网络图片**（`![](https://…)`，例如放在 GitHub 仓库里的图床）：通过本机运行的 **PicGo** 或 **PicList** 上传，使用你在其中已经配置好的图床，插件不接触你的 Token。需要在 PicGo 中开启 Server（PicGo 设置 → 设置 Server，默认端口 36677）。指向 GitHub 网页的链接（`github.com/…/blob/…`）会自动改为从 `raw.githubusercontent.com` 下载。
+
+JPEG、WebP 保存后仍是原格式，其他格式保存为 PNG。上传网络图片需要使用桌面版。
 
 **多图并排**：把几张图写在同一行，用空格隔开，例如 `![[a.png|图一|300]] ![[b.png|图二|300]]`。它们会排成一排，每张图下面显示各自的图注；总宽超出时自动等比缩小，仍保持一行。给同一行的图片设置相同的高度即可整齐对齐。
 
@@ -124,21 +155,16 @@ The plugin makes no network requests and collects no data. *Copy debug info* onl
 - 实时预览中，外链图片（`![](https://…)`）不显示图注，因为 Obsidian 没有给它们套容器；阅读模式和导出的 PDF 中可以正常显示。
 - 实时预览里的文字环绕基于浮动排版，紧挨着环绕图片点击或移动光标时，位置可能略有偏差；阅读模式和 PDF 不受影响。
 - 在其他 Markdown 软件里，对齐方式和图注文字会显示为图片的替代文字。
+- 图片编辑器支持位图（PNG、JPEG、WebP、GIF、BMP）；动图只保留第一帧，SVG 会保存为 PNG。
+- 每次编辑都会生成一张新图片，旧版本仍保留在库或图床中。
 
-插件不联网，不收集任何数据。「复制调试信息」只会在你点击时，把图片排版的描述复制到剪贴板。
+插件不收集任何数据。只有在编辑网络图片时才会联网：从图片本身的地址下载图片；保存时把编辑后的文件发给本机的 PicGo / PicList 服务（默认 `http://127.0.0.1:36677/upload`），由它上传到你的图床。上传期间会在插件文件夹里写一个临时文件，上传后即删除。「复制调试信息」只会在你点击时，把图片排版的描述复制到剪贴板。
 
 ## ☕ Support Development
-If you find this plugin useful and would like to support its development, you can sponsor me via ko-fi, WeChat or Alipay. Any amount is welcome, thank you!
 
-Please also help spread the word by sharing about the plugin on Twitter, Reddit, or any other social media platform you regularly use.
+If you find this plugin useful and would like to support its development, you can sponsor me via WeChat or Alipay. Any amount is welcome, thank you!
 
-<p align="center">
-  <a href="https://ko-fi.com/pupu31415926" target="_blank">
-    <img src="images/31415926.png" width="200" />
-  </a>
-</p>
-
-
+如果这个插件对你有帮助，欢迎通过微信或支付宝赞助支持，金额随意，谢谢！
 
 <div align="center">
   <table>

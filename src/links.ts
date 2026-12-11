@@ -38,6 +38,8 @@ export interface ImageLink extends Meta {
 	url: string;
 	/** md: optional title incl. leading whitespace. */
 	title: string;
+	/** The link exactly as written in the note. */
+	raw: string;
 }
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|bmp|svg|webp|avif|tiff?|ico|heic|heif|jfif)$/i;
@@ -134,6 +136,7 @@ export function findImageLinks(text: string): ImageLink[] {
 		if (!isImagePath(target) && !hasNoExtension(target)) continue;
 		out.push({
 			kind: "wiki",
+			raw: m[0],
 			from: m.index,
 			to: m.index + m[0].length,
 			target,
@@ -156,6 +159,7 @@ export function findImageLinks(text: string): ImageLink[] {
 		const segs = alt ? alt.split(escaped ? "\\|" : "|") : [];
 		out.push({
 			kind: "md",
+			raw: m[0],
 			from: m.index,
 			to: m.index + m[0].length,
 			target: clean,
@@ -193,7 +197,11 @@ export function cleanCaption(caption: string): string {
 		.trim();
 }
 
-export function serialize(link: ImageLink, meta: Meta): string {
+/**
+ * Write a link. `newTarget` replaces the image's path / URL (used after an edited image was
+ * saved under a new name); alignment, caption and width are kept.
+ */
+export function serialize(link: ImageLink, meta: Meta, newTarget?: string): string {
 	const sep = link.escaped ? "\\|" : "|";
 	const segs: string[] = [];
 	if (meta.align) segs.push(meta.align);
@@ -203,9 +211,12 @@ export function serialize(link: ImageLink, meta: Meta): string {
 		segs.push(meta.height != null ? `${meta.width}x${meta.height}` : `${meta.width}`);
 	}
 	if (link.kind === "wiki") {
-		return `![[${link.linkpath}${segs.length ? sep + segs.join(sep) : ""}]]`;
+		const linkpath = newTarget ?? link.linkpath;
+		return `![[${linkpath}${segs.length ? sep + segs.join(sep) : ""}]]`;
 	}
-	return `![${segs.join(sep)}](${link.url}${link.title})`;
+	let url = link.url;
+	if (newTarget !== undefined) url = link.url.startsWith("<") || /\s/.test(newTarget) ? `<${newTarget}>` : newTarget;
+	return `![${segs.join(sep)}](${url}${link.title})`;
 }
 
 /** Offsets [start, end) of a line range (inclusive lines) within text. */

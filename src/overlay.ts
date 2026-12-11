@@ -103,6 +103,9 @@ export class ImageOverlay {
 		btn("type", t("caption"), () => {
 			if (this.img) void this.plugin.editCaption(this.img);
 		});
+		btn("pencil", t("edit"), () => {
+			if (this.img) void this.plugin.editImage(this.img);
+		});
 		btn("ruler", t("size"), () => {
 			if (this.img) this.plugin.editSize(this.img);
 		});
@@ -290,6 +293,7 @@ export class ImageOverlay {
 				.onClick(() => void this.plugin.commitWidth(img, null)),
 		);
 		menu.addSeparator();
+		menu.addItem((i) => i.setTitle(t("edit")).setIcon("pencil").onClick(() => void this.plugin.editImage(img)));
 		menu.addItem((i) => i.setTitle(t("zoom")).setIcon("maximize-2").onClick(() => this.plugin.openLightbox(img)));
 		menu.addItem((i) => i.setTitle(t("copyImage")).setIcon("image").onClick(() => this.plugin.copyImage(img)));
 		menu.addItem((i) => i.setTitle(t("copyLink")).setIcon("link").onClick(() => this.plugin.copyEmbed(img)));

@@ -398,3 +398,136 @@ body.nis-resizing * {
 	height: 34px;
 	background: rgba(30, 30, 34, 0.7);
 }
+
+/* ── Image editor ─────────────────────────────────────────────── */
+.modal.nis-editor-modal {
+	width: min(1100px, 94vw);
+	max-width: none;
+	height: min(820px, 90vh);
+	display: flex;
+	flex-direction: column;
+}
+.nis-editor-modal .modal-content {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.nis-ed-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+}
+.nis-ed-group {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding-right: 10px;
+	border-right: 1px solid var(--background-modifier-border);
+}
+.nis-ed-spacer {
+	flex: 1;
+}
+.nis-ed-actions {
+	display: flex;
+	gap: 8px;
+}
+.nis-ed-btn.is-active {
+	color: var(--interactive-accent);
+	background-color: var(--background-modifier-active-hover);
+}
+.nis-ed-btn.is-disabled {
+	opacity: 0.35;
+}
+.nis-ed-swatch {
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border-radius: 50%;
+	background-color: var(--nis-swatch);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: none;
+	margin: 0 2px;
+}
+.nis-ed-swatch.is-active {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+.nis-ed-size {
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent;
+	box-shadow: none;
+}
+.nis-ed-size.is-active {
+	background-color: var(--background-modifier-active-hover);
+}
+.nis-ed-dot {
+	display: block;
+	border-radius: 50%;
+	background-color: var(--text-normal);
+}
+.nis-ed-dot-0 { width: 4px; height: 4px; }
+.nis-ed-dot-1 { width: 8px; height: 8px; }
+.nis-ed-dot-2 { width: 13px; height: 13px; }
+.nis-ed-stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+	border-radius: var(--radius-m);
+	background-color: var(--background-secondary);
+	background-image:
+		linear-gradient(45deg, var(--background-modifier-border) 25%, transparent 25%),
+		linear-gradient(-45deg, var(--background-modifier-border) 25%, transparent 25%),
+		linear-gradient(45deg, transparent 75%, var(--background-modifier-border) 75%),
+		linear-gradient(-45deg, transparent 75%, var(--background-modifier-border) 75%);
+	background-size: 16px 16px;
+	background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.nis-ed-canvas {
+	display: block;
+	cursor: crosshair;
+	touch-action: none;
+	box-shadow: var(--shadow-s);
+}
+.nis-ed-canvas.is-select {
+	cursor: default;
+}
+input.nis-ed-text {
+	position: absolute;
+	min-width: 160px;
+	height: auto;
+	padding: 0 4px;
+	font-weight: 600;
+	line-height: 1.15;
+	background: var(--background-primary);
+	border: 1px dashed var(--interactive-accent);
+	z-index: 2;
+}
+.nis-ed-cropbar {
+	position: absolute;
+	bottom: 12px;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	gap: 8px;
+	z-index: 2;
+}
+.nis-ed-status {
+	min-height: 1.4em;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+.nis-ed-status.mod-error {
+	color: var(--text-error);
+}

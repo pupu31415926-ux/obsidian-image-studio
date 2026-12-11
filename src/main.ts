@@ -1,4 +1,6 @@
 import { App, MarkdownView, Modal, Notice, Platform, Plugin, TFile, addIcon, apiVersion } from "obsidian";
+import { downloadUrl, editedName, isRemote, loadPicture, outputFormat, retargetText, uploadWithPicGo } from "./edit-image";
+import { ImageEditorModal, type EditedImage } from "./editor";
 import { setLanguage, t } from "./i18n";
 import { Lightbox } from "./lightbox";
 import { ALIGNS, Align, ImageLink, Meta, findImageLinks, isMeaningfulCaption, keyOf, parseSegments, serialize } from "./links";
@@ -843,6 +845,78 @@ export default class ImageStudioPlugin extends Plugin {
 		return await new Promise<Blob>((resolve, reject) =>
 			canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png"),
 		);
+	}
+
+	/**
+	 * Edit the picture itself (crop, rotate, annotate). The result is saved as a NEW image — uploaded
+	 * through PicGo for online images, or written beside the original for vault images — and the link is
+	 * pointed at it, keeping alignment, caption and width. The original is left untouched.
+	 */
+	async editImage(img: HTMLImageElement): Promise<void> {
+		const link = await this.resolver.read(img);
+		if (!link) {
+			new Notice(t("notFound"));
+			return;
+		}
+		const target = link.target;
+		const remote = isRemote(target);
+		const loading = new Notice(t("loadingImage"), 0);
+		let picture: HTMLCanvasElement;
+		try {
+			picture = await loadPicture(img, target);
+		} catch (err) {
+			console.error("Image Studio: could not load", remote ? downloadUrl(target) : target, err);
+			new Notice(t("loadFailed"));
+			return;
+		} finally {
+			loading.hide();
+		}
+		const sourcePath = this.resolver.sourcePathOf(img);
+		new ImageEditorModal(this.app, picture, outputFormat(target), async (image, setStatus) => {
+			const name = editedName(target, image.ext);
+			let newTarget: string;
+			if (remote) {
+				setStatus(t("uploading"));
+				newTarget = await uploadWithPicGo(this, image, name);
+			} else {
+				setStatus(t("saving"));
+				newTarget = await this.saveBeside(link, image, name, sourcePath);
+			}
+			await this.retarget(img, link, newTarget, sourcePath);
+			new Notice(t("edited"));
+		}).open();
+	}
+
+	/** Write an edited vault image next to the original; returns the link target to use. */
+	private async saveBeside(link: ImageLink, image: EditedImage, name: string, sourcePath: string): Promise<string> {
+		let linkpath = link.kind === "wiki" ? link.linkpath.split("#")[0] : link.url.replace(/^<|>$/g, "");
+		try {
+			linkpath = decodeURIComponent(linkpath);
+		} catch {
+			/* keep */
+		}
+		const original = this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath);
+		if (!original) throw new Error(t("notFound"));
+		const folder = original.parent && !original.parent.isRoot() ? `${original.parent.path}/` : "";
+		await this.app.vault.createBinary(`${folder}${name}`, image.data);
+		return retargetText(link, name);
+	}
+
+	/** Point the image's link at the edited image (falls back to a text match if the view re-rendered). */
+	private async retarget(img: HTMLImageElement, link: ImageLink, newTarget: string, sourcePath: string): Promise<void> {
+		const done = img.isConnected ? await this.resolver.update(img, (m) => m, newTarget) : null;
+		if (done != null) return;
+		const file = this.app.vault.getAbstractFileByPath(sourcePath);
+		let replaced = false;
+		if (file instanceof TFile) {
+			await this.app.vault.process(file, (data) => {
+				const at = data.indexOf(link.raw);
+				if (at < 0) return data;
+				replaced = true;
+				return data.slice(0, at) + serialize(link, link, newTarget) + data.slice(at + link.raw.length);
+			});
+		}
+		if (!replaced) throw new Error(t("notFound"));
 	}
 
 	async copyEmbed(img: HTMLImageElement): Promise<void> {

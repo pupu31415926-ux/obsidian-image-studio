@@ -201,7 +201,11 @@ export class SourceResolver {
 	}
 
 	/** Rewrite the source link behind a rendered image. Returns the new link text, or null on failure. */
-	async update(img: HTMLImageElement, change: (meta: Meta, link: ImageLink) => Meta): Promise<string | null> {
+	async update(
+		img: HTMLImageElement,
+		change: (meta: Meta, link: ImageLink) => Meta,
+		newTarget?: string,
+	): Promise<string | null> {
 		const t = this.resolve(img);
 		if (!t) return null;
 
@@ -210,7 +214,7 @@ export class SourceResolver {
 			const text = editor.getValue();
 			const link = t.pick(findImageLinks(text), text);
 			if (!link) return null;
-			const next = serialize(link, change({ ...link }, link));
+			const next = serialize(link, change({ ...link }, link), newTarget);
 			if (next !== text.slice(link.from, link.to)) {
 				editor.replaceRange(next, editor.offsetToPos(link.from), editor.offsetToPos(link.to));
 			}
@@ -222,7 +226,7 @@ export class SourceResolver {
 			await this.app.vault.process(t.file, (data) => {
 				const link = t.pick(findImageLinks(data), data);
 				if (!link) return data;
-				result = serialize(link, change({ ...link }, link));
+				result = serialize(link, change({ ...link }, link), newTarget);
 				return data.slice(0, link.from) + result + data.slice(link.to);
 			});
 			this.invalidate(t.file.path);

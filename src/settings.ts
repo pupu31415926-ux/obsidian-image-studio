@@ -15,6 +15,8 @@ export interface ImageStudioSettings {
 	/** Text wrap: space between a floated image and the text below it (px) */
 	wrapGapY: number;
 	language: LanguageSetting;
+	/** PicGo / PicList server that uploads edited online images */
+	picgoServer: string;
 }
 
 export const DEFAULT_SETTINGS: ImageStudioSettings = {
@@ -28,6 +30,7 @@ export const DEFAULT_SETTINGS: ImageStudioSettings = {
 	wrapGapX: 20,
 	wrapGapY: 8,
 	language: "auto",
+	picgoServer: "http://127.0.0.1:36677/upload",
 };
 
 export class ImageStudioSettingTab extends PluginSettingTab {
@@ -75,6 +78,11 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 			},
 			{ name: t("sCaptions"), desc: t("sCaptionsDesc"), control: { type: "toggle", key: "showCaptions", defaultValue: d.showCaptions } },
 			{ name: t("sDblClick"), desc: t("sDblClickDesc"), control: { type: "toggle", key: "dblClickZoom", defaultValue: d.dblClickZoom } },
+			{
+				name: t("sPicgo"),
+				desc: t("sPicgoDesc"),
+				control: { type: "text", key: "picgoServer", defaultValue: d.picgoServer, placeholder: d.picgoServer },
+			},
 		];
 	}
 
@@ -162,6 +170,16 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 			.setName(t("sDblClick"))
 			.setDesc(t("sDblClickDesc"))
 			.addToggle((tg) => tg.setValue(s.dblClickZoom).onChange(async (v) => ((s.dblClickZoom = v), await save())));
+
+		new Setting(containerEl)
+			.setName(t("sPicgo"))
+			.setDesc(t("sPicgoDesc"))
+			.addText((tx) =>
+				tx
+					.setPlaceholder(DEFAULT_SETTINGS.picgoServer)
+					.setValue(s.picgoServer)
+					.onChange(async (v) => ((s.picgoServer = v.trim() || DEFAULT_SETTINGS.picgoServer), await save())),
+			);
 	}
 }
 
