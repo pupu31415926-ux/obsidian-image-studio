@@ -29,8 +29,12 @@ The pencil button (also in the ⋯ menu) opens an editor:
 
 - **Crop** (C): the crop box starts as the whole picture; drag its edges or corners, drag inside it to move it, or drag on the picture to draw a new one. Pick a fixed proportion (original, 1:1, 4:3, 16:9) or hold Shift. Enter crops, Esc cancels.
 - **Rotate** left / right, **flip**. Works while cropping too.
-- Annotate with **arrows** (A), **boxes** (R), **text** (T) and **mosaic** (M) to hide details. Seven colors and three sizes.
-- **Select** (V) an annotation to move it, recolor it, resize it or delete it (Delete). Double-click a text to change it.
+- Annotate with **arrows** (A), **boxes** (R), **ellipses** (O), a **pen** (P), a see-through **highlighter** (H), **text** (T), **numbered steps** ① ② ③ (N, numbered automatically) and **mosaic** (M) to hide details. Seven colors and three sizes. Hold Shift for straight lines, squares, circles and 15° arrow angles.
+- **Text** can have several lines (Shift+Enter) and a filled background (the button next to the sizes). It uses a font that suits Chinese, Japanese and Korean too.
+- **Adjust** what you drew: the shape you just drew stays selected; drag its handles to resize it (Shift keeps the proportion) or an arrow's ends to move them. **Select** (V) any annotation to move it, recolor it, resize it or delete it (Delete). Double-click a text to change it.
+- **Zoom** with Ctrl/Cmd + wheel (or a trackpad pinch), the + / − buttons, `1` for 100 % and `0` to fit. **Pan** with the wheel, by holding Space and dragging, or with the middle mouse button.
+- **Copy** (Ctrl/Cmd+C) puts the edited picture on the clipboard, e.g. to paste it into a chat without saving.
+- The editor remembers your last tool, color and size.
 - Undo / redo with Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Ctrl+Y). Esc cancels the current step; with unsaved changes you are asked first.
 
 Saving never overwrites the original. The edited picture is saved as a new image named `<name>-edit-xxxxx` and the link is pointed at it, keeping alignment, caption and width:
@@ -38,7 +42,7 @@ Saving never overwrites the original. The edited picture is saved as a new image
 - **Images in your vault** are saved next to the original.
 - **Online images** (`![](https://…)`, for example an image-hosting repository on GitHub) are uploaded through **PicGo** or **PicList** running on your computer, with the image host you already set up there. The plugin never sees your token. Turn on PicGo's server (PicGo → Settings → Server, default port 36677). Links to a GitHub page (`github.com/…/blob/…`) are downloaded from `raw.githubusercontent.com`.
 
-JPEG and WebP stay JPEG and WebP; other formats are saved as PNG. Uploading online images needs the desktop app.
+By default JPEG and WebP stay JPEG and WebP and other formats are saved as PNG. In settings you can choose the format (PNG, JPEG, WebP), the JPEG / WebP quality and a maximum size (longest side), so uploads to your image host stay small. Uploading online images needs the desktop app.
 
 ### Side by side
 Put several images on one line, separated by spaces:
@@ -55,6 +59,11 @@ Open it from the ⋯ menu, or with the command *View images in current note*. Sc
 ### Works everywhere images are shown
 Live Preview, Reading view, embedded notes and Obsidian's **Export to PDF**. Images inside a line of text (formula images, icons in headings) are left untouched. Both `![[image.png]]` and `![](image.png)` links are supported, including links inside Markdown tables.
 
+### Image links that don't load
+An online picture that can't be loaded shows a notice in its place, with its address and buttons to **retry**, **copy the address** or **open it in the browser**. A link to a GitHub *page* (`github.com/…/blob/…`) never shows a picture; the notice offers to change it to the picture's own address (`raw.githubusercontent.com/…`).
+
+The command **Check image links in this note** checks every image of the note at once: GitHub page links, addresses that return an error or no image, and vault images that don't exist. It can fix all GitHub page links in one go; ordinary links to the same pages are left alone.
+
 ## What is stored where
 
 Everything is written into the image link itself, in Obsidian's own syntax:
@@ -69,10 +78,12 @@ The parts after the file name are `[alignment] | [caption] | [width]`, each opti
 ## Commands
 
 - View images in current note
+- Check image links in this note
+- For the image at the cursor (shown when the cursor is on an image line; set hotkeys for them in Obsidian's settings): edit the image · set its size · align left / center / right · edit its caption
 
 ## Settings
 
-Language (same as Obsidian, or any of the 10 above) · Resize handles · Hover toolbar · Snap step · Minimum width · Default alignment (left or center) · Text wrap horizontal / vertical spacing · Show captions · Double-click to view full size · Upload server for edited online images (PicGo / PicList address)
+Language (same as Obsidian, or any of the 10 above) · Resize handles · Hover toolbar · Snap step · Minimum width · Default alignment (left or center) · Text wrap horizontal / vertical spacing · Show captions · Double-click to view full size · Notice for images that fail to load · Upload server for edited online images (PicGo / PicList address) · Format, quality and maximum size of edited images
 
 ## Limitations
 
@@ -110,7 +121,10 @@ Publishing a GitHub release builds and attaches `main.js`, `manifest.json` and `
 
 ## Privacy
 
-The plugin collects no data. It uses the network only when you edit an online image: it downloads that image from its own address, and on saving it sends the edited file to the PicGo / PicList server on your computer (default `http://127.0.0.1:36677/upload`), which uploads it to your image host. While uploading, a temporary copy is written to the plugin's folder and deleted afterwards. *Copy debug info* only copies a description of an image's layout to your clipboard when you choose it.
+The plugin collects no data and sends nothing anywhere except as described here. It uses the network only when you ask for it:
+- **Editing or copying an online image** downloads that image from its own address.
+- **Saving an edited online image** sends the file to the PicGo / PicList server on your computer (default `http://127.0.0.1:36677/upload`), which uploads it to your image host. While uploading, a temporary copy is written to the plugin's folder and deleted afterwards.
+- **Check image links** asks each online image's address whether it exists. *Copy debug info* only copies a description of an image's layout to your clipboard when you choose it.
 
 *This plugin is not affiliated with or endorsed by Notion Labs, Inc.*
 
@@ -135,19 +149,29 @@ The plugin collects no data. It uses the network only when you edit an online im
 **编辑图片**：点工具栏的铅笔按钮（「更多」菜单里也有）打开编辑器：
 - 裁剪（C）：裁剪框一开始是整张图，拖动边框或四角调整，拖动框内可移动，在图片上拖动可重新框选；可固定比例（原比例、1:1、4:3、16:9），或按住 Shift 保持比例。回车确定，Esc 取消。
 - 向左 / 向右旋转、水平翻转，裁剪时也可以使用。
-- 标注：箭头（A）、方框（R）、文字（T）、马赛克（M，用来遮挡信息），7 种颜色、3 种粗细。
-- 选择（V）已有的标注可以拖动、改颜色、改粗细或按 Delete 删除；双击文字可修改。
+- 标注：箭头（A）、方框（R）、椭圆（O）、画笔（P）、半透明的荧光笔（H）、文字（T）、序号 ①②③（N，自动编号）、马赛克（M，用来遮挡信息），7 种颜色、3 种粗细。按住 Shift 可画直线、正方形、正圆，箭头按 15° 吸附角度。
+- 文字可以多行（Shift+Enter 换行），也可以加底色（粗细旁边的按钮）；使用适合中文、日文、韩文的字体。
+- 调整：刚画好的标注保持选中，拖动控制点可调整大小（按住 Shift 保持比例），箭头可拖动两端。选择（V）任意标注可拖动、改颜色、改粗细或按 Delete 删除；双击文字可修改。
+- 缩放：Ctrl/Cmd + 滚轮（或触控板双指缩放）、+ / − 按钮，`1` 为 100%，`0` 适应窗口。平移：滚轮、按住空格拖动，或按住鼠标中键拖动。
+- 复制（Ctrl/Cmd+C）：把编辑后的图片复制到剪贴板，不保存也能直接粘贴到聊天软件。
+- 编辑器会记住上次使用的工具、颜色和粗细。
 - Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Shift+Z（或 Ctrl+Y）重做。Esc 先取消当前操作；有未保存的修改时，关闭前会先提示。
 
 保存时不会覆盖原图，而是另存为新图片（文件名为「原名-edit-xxxxx」），并把链接改指向新图片，对齐方式、图注和宽度保持不变：
 - **库内图片**：保存在原图旁边。
 - **网络图片**（`![](https://…)`，例如放在 GitHub 仓库里的图床）：通过本机运行的 **PicGo** 或 **PicList** 上传，使用你在其中已经配置好的图床，插件不接触你的 Token。需要在 PicGo 中开启 Server（PicGo 设置 → 设置 Server，默认端口 36677）。指向 GitHub 网页的链接（`github.com/…/blob/…`）会自动改为从 `raw.githubusercontent.com` 下载。
 
-JPEG、WebP 保存后仍是原格式，其他格式保存为 PNG。上传网络图片需要使用桌面版。
+默认情况下 JPEG、WebP 保存后仍是原格式，其他格式保存为 PNG。在设置中可以选择保存格式（PNG、JPEG、WebP）、JPEG / WebP 质量和最大尺寸（最长边），让上传到图床的文件更小。上传网络图片需要使用桌面版。
 
 **多图并排**：把几张图写在同一行，用空格隔开，例如 `![[a.png|图一|300]] ![[b.png|图二|300]]`。它们会排成一排，每张图下面显示各自的图注；总宽超出时自动等比缩小，仍保持一行。给同一行的图片设置相同的高度即可整齐对齐。
 
 **查看原图**：在「更多」菜单或命令「查看当前笔记中的图片」中打开。滚轮缩放、拖动平移、←/→ 切换、`0` 适应屏幕、Esc 关闭。双击打开可在设置中开启。
+
+**无法显示的图片链接**：网络图片加载失败时，原处会显示提示，包括图片地址以及「重试」「复制地址」「在浏览器中打开」按钮。指向 GitHub 网页的链接（`github.com/…/blob/…`）永远显示不出图片，提示里会提供「改为图片地址」，一键改成图片本身的地址（`raw.githubusercontent.com/…`）。
+
+命令「检查当前笔记的图片链接」会一次检查笔记里的所有图片：GitHub 网页链接、返回错误或不是图片的地址，以及库中不存在的图片；可以一键修复所有 GitHub 网页链接，指向同一网页的普通链接不会被改动。
+
+**命令**：「查看当前笔记中的图片」「检查当前笔记的图片链接」，以及针对光标所在图片的命令（光标在图片所在行时出现，可在 Obsidian 设置里绑定快捷键）：编辑图片、设置尺寸、左对齐 / 居中 / 右对齐、编辑图注。
 
 **适用范围**：实时预览、阅读模式、嵌入的笔记，以及 Obsidian 自带的「导出为 PDF」。夹在文字中间的图片（公式图片、标题里的图标等）不会被改动。`![[图片]]` 和 `![](图片)` 两种写法都支持，表格里的图片链接也可以。
 
@@ -160,21 +184,16 @@ JPEG、WebP 保存后仍是原格式，其他格式保存为 PNG。上传网络�
 - 图片编辑器支持位图（PNG、JPEG、WebP、GIF、BMP）；动图只保留第一帧，SVG 会保存为 PNG。
 - 每次编辑都会生成一张新图片，旧版本仍保留在库或图床中。
 
-插件不收集任何数据。只有在编辑网络图片时才会联网：从图片本身的地址下载图片；保存时把编辑后的文件发给本机的 PicGo / PicList 服务（默认 `http://127.0.0.1:36677/upload`），由它上传到你的图床。上传期间会在插件文件夹里写一个临时文件，上传后即删除。「复制调试信息」只会在你点击时，把图片排版的描述复制到剪贴板。
+插件不收集任何数据，除下面所列以外不向任何地方发送内容。只有在你操作时才会联网：
+- **编辑或复制网络图片**：从图片本身的地址下载图片。
+- **保存编辑后的网络图片**：把文件发给本机的 PicGo / PicList 服务（默认 `http://127.0.0.1:36677/upload`），由它上传到你的图床。上传期间会在插件文件夹里写一个临时文件，上传后即删除。
+- **检查图片链接**：向每个网络图片的地址询问它是否存在。「复制调试信息」只会在你点击时，把图片排版的描述复制到剪贴板。
 
 ## ☕ Support Development
 
 If you find this plugin useful and would like to support its development, you can sponsor me via WeChat or Alipay. Any amount is welcome, thank you!
 
-Please also help spread the word by sharing about the plugin on Twitter, Reddit, or any other social media platform you regularly use.
-
 如果这个插件对你有帮助，欢迎通过微信或支付宝赞助支持，金额随意，谢谢！
-
-<p align="center">
-  <a href="https://ko-fi.com/pupu31415926" target="_blank">
-    <img src="images/31415926.png" width="200" />
-  </a>
-</p>
 
 <div align="center">
   <table>
@@ -190,7 +209,6 @@ Please also help spread the word by sharing about the plugin on Twitter, Reddit,
     </tr>
   </table>
 </div>
-
 
 ## License
 

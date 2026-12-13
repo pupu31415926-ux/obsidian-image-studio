@@ -1,4 +1,6 @@
 import { App, PluginSettingTab, Setting, SettingDefinitionItem } from "obsidian";
+import type { OutputFormatSetting } from "./edit-image";
+import type { EditorPrefs } from "./editor";
 import { LANGUAGES, LanguageSetting, t } from "./i18n";
 import type ImageStudioPlugin from "./main";
 
@@ -17,6 +19,16 @@ export interface ImageStudioSettings {
 	language: LanguageSetting;
 	/** PicGo / PicList server that uploads edited online images */
 	picgoServer: string;
+	/** Format of edited images */
+	outputFormat: OutputFormatSetting;
+	/** JPEG / WebP quality, 10–100 */
+	outputQuality: number;
+	/** Longest side of edited images in px ("0" = keep the size) */
+	maxEdge: string;
+	/** Show a notice in place of online pictures that fail to load */
+	showBroken: boolean;
+	/** Last tool, color and size used in the image editor */
+	editorPrefs: EditorPrefs | null;
 }
 
 export const DEFAULT_SETTINGS: ImageStudioSettings = {
@@ -31,7 +43,14 @@ export const DEFAULT_SETTINGS: ImageStudioSettings = {
 	wrapGapY: 8,
 	language: "auto",
 	picgoServer: "http://127.0.0.1:36677/upload",
+	outputFormat: "keep",
+	outputQuality: 92,
+	maxEdge: "0",
+	showBroken: true,
+	editorPrefs: null,
 };
+
+const MAX_EDGES = ["1280", "1600", "1920", "2048", "2560", "3840"];
 
 export class ImageStudioSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: ImageStudioPlugin) {
@@ -78,10 +97,26 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 			},
 			{ name: t("sCaptions"), desc: t("sCaptionsDesc"), control: { type: "toggle", key: "showCaptions", defaultValue: d.showCaptions } },
 			{ name: t("sDblClick"), desc: t("sDblClickDesc"), control: { type: "toggle", key: "dblClickZoom", defaultValue: d.dblClickZoom } },
+			{ name: t("sBroken"), desc: t("sBrokenDesc"), control: { type: "toggle", key: "showBroken", defaultValue: d.showBroken } },
 			{
 				name: t("sPicgo"),
 				desc: t("sPicgoDesc"),
 				control: { type: "text", key: "picgoServer", defaultValue: d.picgoServer, placeholder: d.picgoServer },
+			},
+			{
+				name: t("sFormat"),
+				desc: t("sFormatDesc"),
+				control: { type: "dropdown", key: "outputFormat", defaultValue: d.outputFormat, options: formatOptions() },
+			},
+			{
+				name: t("sQuality"),
+				desc: t("sQualityDesc"),
+				control: { type: "slider", key: "outputQuality", min: 50, max: 100, step: 1, defaultValue: d.outputQuality },
+			},
+			{
+				name: t("sMaxEdge"),
+				desc: t("sMaxEdgeDesc"),
+				control: { type: "dropdown", key: "maxEdge", defaultValue: d.maxEdge, options: maxEdgeOptions() },
 			},
 		];
 	}
@@ -172,6 +207,11 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 			.addToggle((tg) => tg.setValue(s.dblClickZoom).onChange(async (v) => ((s.dblClickZoom = v), await save())));
 
 		new Setting(containerEl)
+			.setName(t("sBroken"))
+			.setDesc(t("sBrokenDesc"))
+			.addToggle((tg) => tg.setValue(s.showBroken).onChange(async (v) => ((s.showBroken = v), await save())));
+
+		new Setting(containerEl)
 			.setName(t("sPicgo"))
 			.setDesc(t("sPicgoDesc"))
 			.addText((tx) =>
@@ -180,7 +220,38 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 					.setValue(s.picgoServer)
 					.onChange(async (v) => ((s.picgoServer = v.trim() || DEFAULT_SETTINGS.picgoServer), await save())),
 			);
+
+		new Setting(containerEl)
+			.setName(t("sFormat"))
+			.setDesc(t("sFormatDesc"))
+			.addDropdown((dd) => {
+				for (const [value, label] of Object.entries(formatOptions())) dd.addOption(value, label);
+				dd.setValue(s.outputFormat).onChange(async (v) => ((s.outputFormat = v as OutputFormatSetting), await save()));
+			});
+
+		new Setting(containerEl)
+			.setName(t("sQuality"))
+			.setDesc(t("sQualityDesc"))
+			.addSlider((sl) => sl.setLimits(50, 100, 1).setValue(s.outputQuality).onChange(async (v) => ((s.outputQuality = v), await save())));
+
+		new Setting(containerEl)
+			.setName(t("sMaxEdge"))
+			.setDesc(t("sMaxEdgeDesc"))
+			.addDropdown((dd) => {
+				for (const [value, label] of Object.entries(maxEdgeOptions())) dd.addOption(value, label);
+				dd.setValue(String(s.maxEdge)).onChange(async (v) => ((s.maxEdge = v), await save()));
+			});
 	}
+}
+
+function formatOptions(): Record<string, string> {
+	return { keep: t("fmtKeep"), png: "PNG", jpeg: "JPEG", webp: "WebP" };
+}
+
+function maxEdgeOptions(): Record<string, string> {
+	const out: Record<string, string> = { "0": t("maxEdgeNone") };
+	for (const v of MAX_EDGES) out[v] = `${v} px`;
+	return out;
 }
 
 /** "Same as Obsidian" first, then every language by its own name. */

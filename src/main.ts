@@ -1,7 +1,22 @@
 import { App, MarkdownView, Modal, Notice, Platform, Plugin, TFile, addIcon, apiVersion } from "obsidian";
-import { downloadUrl, editedName, isRemote, loadPicture, outputFormat, retargetText, uploadWithPicGo } from "./edit-image";
-import { EDITOR_ICONS, ImageEditorModal, type EditedImage } from "./editor";
+import { registerCursorCommands } from "./cursor";
+import {
+	type EditedImage,
+	type ExportOptions,
+	copyCanvas,
+	downloadUrl,
+	editedName,
+	fetchPicture,
+	isRemote,
+	loadPicture,
+	outputFormat,
+	retargetText,
+	uploadWithPicGo,
+	vaultFileOf,
+} from "./edit-image";
+import { EDITOR_ICONS, ImageEditorModal } from "./editor";
 import { setLanguage, t } from "./i18n";
+import { BrokenImages, LinkCheckModal } from "./link-check";
 import { Lightbox } from "./lightbox";
 import { ALIGNS, Align, ImageLink, Meta, findImageLinks, isMeaningfulCaption, keyOf, parseSegments, serialize } from "./links";
 import { ImageOverlay, WRAP_ICONS } from "./overlay";
@@ -532,6 +547,7 @@ export default class ImageStudioPlugin extends Plugin {
 	overlay!: ImageOverlay;
 	decorator!: Decorator;
 	lightbox!: Lightbox;
+	broken!: BrokenImages;
 	private observers: MutationObserver[] = [];
 	private docs = new Set<Document>();
 	private scanTimer: number | null = null;
@@ -546,6 +562,7 @@ export default class ImageStudioPlugin extends Plugin {
 		this.lightbox = new Lightbox();
 		this.overlay = new ImageOverlay(this);
 		this.decorator = new Decorator(this);
+		this.broken = new BrokenImages(this);
 		this.addSettingTab(new ImageStudioSettingTab(this.app, this));
 
 		// Remember which file/section rendered content comes from (reading view, transclusions).
@@ -588,6 +605,18 @@ export default class ImageStudioPlugin extends Plugin {
 			},
 		});
 
+		this.addCommand({
+			id: "check-image-links",
+			name: t("cmdCheckLinks"),
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveViewOfType(MarkdownView)?.file;
+				if (!file) return false;
+				if (!checking) new LinkCheckModal(this, file).open();
+				return true;
+			},
+		});
+		registerCursorCommands(this);
+
 		this.app.workspace.onLayoutReady(() => this.scheduleScan());
 	}
 
@@ -598,6 +627,7 @@ export default class ImageStudioPlugin extends Plugin {
 		this.lightbox?.close();
 		this.docs.forEach((d) => {
 			this.decorator?.strip(d);
+			this.broken?.stripAll(d);
 			d.body.classList.remove("nis-resizing");
 			d.body.setCssProps({ "--nis-wrap-gap-x": "", "--nis-wrap-gap-y": "" });
 		});
@@ -613,6 +643,7 @@ export default class ImageStudioPlugin extends Plugin {
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
+		if (!this.settings.showBroken) this.docs.forEach((d) => this.broken.stripAll(d));
 		this.applyLanguage();
 		this.applySpacing();
 		this.decorator.invalidateAll();
@@ -708,6 +739,25 @@ export default class ImageStudioPlugin extends Plugin {
 			{ capture: true },
 		);
 
+		// online pictures that fail to load get a notice with the address and what to do
+		this.registerDomEvent(
+			doc,
+			"error",
+			(e: Event) => {
+				if (isDecoratable(e.target) && isRemote(e.target.getAttribute("src") ?? "")) this.broken.mark(e.target);
+			},
+			{ capture: true },
+		);
+		this.registerDomEvent(
+			doc,
+			"load",
+			(e: Event) => {
+				const img = e.target as HTMLElement;
+				if (img?.tagName === "IMG" && img.classList.contains("nis-broken-img")) this.broken.unmark(img as HTMLImageElement);
+			},
+			{ capture: true },
+		);
+
 		this.registerDomEvent(doc, "scroll", () => this.overlay.position(), { capture: true, passive: true });
 		this.registerDomEvent(win, "resize", () => this.overlay.position());
 
@@ -722,10 +772,20 @@ export default class ImageStudioPlugin extends Plugin {
 		this.scanTimer = window.setTimeout(() => {
 			this.scanTimer = null;
 			this.docs.forEach((d) => {
-				if (d.body) this.decorator.scan(d);
+				if (!d.body) return;
+				this.decorator.scan(d);
+				this.markBroken(d);
 			});
 			if (this.overlay.img) this.overlay.position();
 		}, 120);
+	}
+
+	/** Pictures that failed before we were listening (e.g. on startup). */
+	private markBroken(doc: Document): void {
+		if (!this.settings.showBroken) return;
+		doc.querySelectorAll<HTMLImageElement>(IMG_SELECTOR).forEach((img) => {
+			if (img.complete && img.naturalWidth === 0 && isDecoratable(img) && isRemote(img.getAttribute("src") ?? "")) this.broken.mark(img);
+		});
 	}
 
 	/** After a re-render the hovered <img> is replaced; pick up the new one under the pointer. */
@@ -800,15 +860,24 @@ export default class ImageStudioPlugin extends Plugin {
 		this.reacquireSoon();
 	}
 
+	/** The size dialog: width / height locked to the picture's proportions (null = reset). */
+	promptSize(natural: { w: number; h: number }, current: { w: number; h: number }, lineWidth: number, onSubmit: (width: number | null) => void): void {
+		new SizeModal(this.app, natural, current, lineWidth, onSubmit).open();
+	}
+
+	promptCaption(initial: string, onSubmit: (caption: string) => void): void {
+		new CaptionModal(this.app, initial, onSubmit).open();
+	}
+
 	editSize(img: HTMLImageElement): void {
 		const r = img.getBoundingClientRect();
 		const natural = {
 			w: img.naturalWidth || Math.round(r.width) || 1,
 			h: img.naturalHeight || Math.round(r.height) || 1,
 		};
-		new SizeModal(this.app, natural, { w: r.width, h: r.height }, this.maxWidthFor(img), (width) => {
+		this.promptSize(natural, { w: r.width, h: r.height }, this.maxWidthFor(img), (width) => {
 			void this.commitWidth(img, width);
-		}).open();
+		});
 	}
 
 	async editCaption(img: HTMLImageElement): Promise<void> {
@@ -818,33 +887,34 @@ export default class ImageStudioPlugin extends Plugin {
 			return;
 		}
 		const initial = isMeaningfulCaption(link.caption, link.target) ? link.caption : "";
-		new CaptionModal(this.app, initial, (caption) => {
+		this.promptCaption(initial, (caption) => {
 			void this.updateImage(img, (m) => ({ ...m, caption })).then((ok) => {
 				if (ok) this.decorator.applyOptimistic(img, { caption });
 			});
-		}).open();
+		});
 	}
 
+	/**
+	 * Copy the picture to the clipboard as PNG. A displayed online picture cannot be read back (the
+	 * browser forbids reading pixels from another site), so online pictures are downloaded first.
+	 */
 	async copyImage(img: HTMLImageElement): Promise<void> {
+		const src = img.currentSrc || img.getAttribute("src") || "";
 		try {
-			const blob = await this.toPngBlob(img);
-			await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+			let canvas: HTMLCanvasElement;
+			if (isRemote(src)) canvas = await fetchPicture(img.ownerDocument, src);
+			else {
+				canvas = img.ownerDocument.createElement("canvas");
+				canvas.width = img.naturalWidth || img.width;
+				canvas.height = img.naturalHeight || img.height;
+				canvas.getContext("2d")!.drawImage(img, 0, 0);
+			}
+			await copyCanvas(canvas);
 			new Notice(t("copied"));
 		} catch (err) {
 			console.error("Image Studio: copy failed", err);
 			new Notice(t("copyFailed"));
 		}
-	}
-
-	/** Draw the picture into a canvas and export it as PNG (no network access needed). */
-	private async toPngBlob(img: HTMLImageElement): Promise<Blob> {
-		const canvas = img.ownerDocument.createElement("canvas");
-		canvas.width = img.naturalWidth || img.width;
-		canvas.height = img.naturalHeight || img.height;
-		canvas.getContext("2d")!.drawImage(img, 0, 0);
-		return await new Promise<Blob>((resolve, reject) =>
-			canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png"),
-		);
 	}
 
 	/**
@@ -858,12 +928,31 @@ export default class ImageStudioPlugin extends Plugin {
 			new Notice(t("notFound"));
 			return;
 		}
+		const sourcePath = this.resolver.sourcePathOf(img);
+		await this.openEditor(link, sourcePath, img, (newTarget) => this.retarget(img, link, newTarget, sourcePath));
+	}
+
+	/** Format, quality and size limit for saving an edited picture (from the settings). */
+	exportOptionsFor(target: string): ExportOptions {
+		const s = this.settings;
+		return {
+			...outputFormat(target, s.outputFormat),
+			quality: Math.min(100, Math.max(10, s.outputQuality)) / 100,
+			maxEdge: parseInt(String(s.maxEdge), 10) || 0,
+		};
+	}
+
+	/**
+	 * Open the image editor for a link. Saving creates a new picture (uploaded with PicGo for online
+	 * images, written beside the original for vault images); `relink` then points the link at it.
+	 */
+	async openEditor(link: ImageLink, sourcePath: string, img: HTMLImageElement | null, relink: (newTarget: string) => Promise<void>): Promise<void> {
 		const target = link.target;
 		const remote = isRemote(target);
 		const loading = new Notice(t("loadingImage"), 0);
 		let picture: HTMLCanvasElement;
 		try {
-			picture = await loadPicture(img, target);
+			picture = await loadPicture(this, link, sourcePath, img, img?.ownerDocument ?? activeDocument);
 		} catch (err) {
 			console.error("Image Studio: could not load", remote ? downloadUrl(target) : target, err);
 			new Notice(t("loadFailed"));
@@ -871,31 +960,34 @@ export default class ImageStudioPlugin extends Plugin {
 		} finally {
 			loading.hide();
 		}
-		const sourcePath = this.resolver.sourcePathOf(img);
-		new ImageEditorModal(this.app, picture, outputFormat(target), async (image, setStatus) => {
-			const name = editedName(target, image.ext);
-			let newTarget: string;
-			if (remote) {
-				setStatus(t("uploading"));
-				newTarget = await uploadWithPicGo(this, image, name);
-			} else {
-				setStatus(t("saving"));
-				newTarget = await this.saveBeside(link, image, name, sourcePath);
-			}
-			await this.retarget(img, link, newTarget, sourcePath);
-			new Notice(t("edited"));
-		}).open();
+		new ImageEditorModal(
+			this.app,
+			picture,
+			this.exportOptionsFor(target),
+			this.settings.editorPrefs,
+			(prefs) => {
+				this.settings.editorPrefs = prefs;
+				void this.saveData(this.settings);
+			},
+			async (image, setStatus) => {
+				const name = editedName(target, image.ext);
+				let newTarget: string;
+				if (remote) {
+					setStatus(t("uploading"));
+					newTarget = await uploadWithPicGo(this, image, name);
+				} else {
+					setStatus(t("saving"));
+					newTarget = await this.saveBeside(link, image, name, sourcePath);
+				}
+				await relink(newTarget);
+				new Notice(t("edited"));
+			},
+		).open();
 	}
 
 	/** Write an edited vault image next to the original; returns the link target to use. */
 	private async saveBeside(link: ImageLink, image: EditedImage, name: string, sourcePath: string): Promise<string> {
-		let linkpath = link.kind === "wiki" ? link.linkpath.split("#")[0] : link.url.replace(/^<|>$/g, "");
-		try {
-			linkpath = decodeURIComponent(linkpath);
-		} catch {
-			/* keep */
-		}
-		const original = this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath);
+		const original = vaultFileOf(this, link, sourcePath);
 		if (!original) throw new Error(t("notFound"));
 		const folder = original.parent && !original.parent.isRoot() ? `${original.parent.path}/` : "";
 		await this.app.vault.createBinary(`${folder}${name}`, image.data);

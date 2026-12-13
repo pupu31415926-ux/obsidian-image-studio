@@ -1,21 +1,29 @@
 import { App, Modal, setIcon } from "obsidian";
-import { t } from "./i18n";
+import { copyCanvas, encodePicture, type EditedImage, type ExportOptions } from "./edit-image";
+import { t, tf, type Key } from "./i18n";
 
 /*
- * A small raster editor: crop, rotate, flip, and annotations (arrow, rectangle, text, mosaic).
+ * A small raster editor: crop, rotate, flip, and annotations (arrow, box, ellipse, pen, highlighter,
+ * text, numbered steps, mosaic).
  *
- * Model: a base canvas (the picture) plus a list of annotation objects in image pixels.
- * Annotations stay editable (select, move, delete) until a crop / rotate / flip, which bakes
- * them into a new base canvas. Every change pushes an immutable state, so undo / redo is a
- * matter of moving through the history.
+ * Model: a base canvas (the picture) plus a list of annotation objects in image pixels. Annotations
+ * stay editable (select, move, resize, recolor) until a crop / rotate / flip, which bakes them into a
+ * new base canvas. Every change pushes an immutable state, so undo / redo moves through the history.
+ *
+ * View: the canvas fills the whole stage and the picture is drawn into it with a zoom factor and an
+ * offset, so zooming in never creates a huge canvas.
  */
 
-type Tool = "select" | "crop" | "arrow" | "rect" | "text" | "mosaic";
+type Tool = "select" | "crop" | "arrow" | "rect" | "ellipse" | "pen" | "highlighter" | "text" | "step" | "mosaic";
+const TOOLS: Tool[] = ["select", "crop", "arrow", "rect", "ellipse", "pen", "highlighter", "text", "step", "mosaic"];
 
 type Obj =
 	| { kind: "arrow"; x1: number; y1: number; x2: number; y2: number; color: string; width: number }
 	| { kind: "rect"; x: number; y: number; w: number; h: number; color: string; width: number }
-	| { kind: "text"; x: number; y: number; text: string; color: string; size: number }
+	| { kind: "ellipse"; x: number; y: number; w: number; h: number; color: string; width: number }
+	| { kind: "pen"; pts: number[]; color: string; width: number; highlight: boolean }
+	| { kind: "text"; x: number; y: number; text: string; color: string; size: number; bg: boolean }
+	| { kind: "step"; x: number; y: number; n: number; color: string; size: number }
 	| { kind: "mosaic"; x: number; y: number; w: number; h: number; cell: number };
 
 interface State {
@@ -39,16 +47,38 @@ interface Pt {
 type CropHandle = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se" | "move" | "new";
 const CROP_HANDLES: CropHandle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
-const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
-
-export interface EditedImage {
-	data: ArrayBuffer;
-	mime: string;
-	ext: string;
+/** A control point of the selected annotation. */
+interface Handle {
+	id: string;
+	x: number;
+	y: number;
 }
+
+const HANDLE_CURSORS: Record<string, string> = {
+	nw: "nwse-resize",
+	se: "nwse-resize",
+	ne: "nesw-resize",
+	sw: "nesw-resize",
+	n: "ns-resize",
+	s: "ns-resize",
+	e: "ew-resize",
+	w: "ew-resize",
+	p1: "crosshair",
+	p2: "crosshair",
+};
+
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
 /** Saving is done by the caller (upload or write to the vault); it throws to report a failure. */
 export type SaveHandler = (image: EditedImage, setStatus: (text: string) => void) => Promise<void>;
+
+/** What the editor remembers between uses (stored in the plugin settings). */
+export interface EditorPrefs {
+	tool: string;
+	color: string;
+	size: number;
+	textBg: boolean;
+}
 
 /** Icons drawn by the plugin (registered with addIcon on load), so they never depend on Obsidian's icon set. */
 export const EDITOR_ICONS: Record<string, string> = {
@@ -56,6 +86,15 @@ export const EDITOR_ICONS: Record<string, string> = {
 		'<rect x="10" y="10" width="80" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="8"/>' +
 		'<path d="M10 37h80M10 63h80M37 10v80M63 10v80" fill="none" stroke="currentColor" stroke-width="6"/>' +
 		'<path d="M14 14h23v23H14zM63 14h23v23H63zM37 37h26v26H37zM14 63h23v23H14zM63 63h23v23H63z" fill="currentColor" opacity="0.55"/>',
+	"nis-step":
+		'<circle cx="50" cy="50" r="38" fill="none" stroke="currentColor" stroke-width="8"/>' +
+		'<path d="M44 34l10-6v46" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>',
+	"nis-text-bg":
+		'<rect x="8" y="18" width="84" height="64" rx="12" fill="currentColor" opacity="0.35"/>' +
+		'<path d="M30 36h40M50 36v32" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round"/>',
+	"nis-highlighter":
+		'<path d="M58 14l28 28-34 34H24V48z" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>' +
+		'<path d="M14 88h72" stroke="currentColor" stroke-width="10" stroke-linecap="round" opacity="0.5"/>',
 };
 
 /** Set the first icon of the list that exists (icon names differ between Obsidian versions). */
@@ -69,6 +108,15 @@ function setIconSafe(el: HTMLElement, names: string[]): void {
 const COLORS = ["#e03131", "#f08c00", "#fab005", "#2f9e44", "#1c7ed6", "#000000", "#ffffff"];
 const SIZE_LEVELS = [0.5, 1, 2];
 const HISTORY_LIMIT = 40;
+const MIN_ZOOM = 0.05;
+const MAX_ZOOM = 8;
+/** Room kept around the picture when it is fitted to the window (for the crop handles). */
+const FIT_MARGIN = 24;
+/** A font stack that looks good for Chinese, Japanese and Korean as well as Latin text. */
+export const ANNOTATION_FONT =
+	'"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", ' +
+	'"Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif';
+const LINE_HEIGHT = 1.25;
 
 function normRect(r: Rect): Rect {
 	return {
@@ -96,15 +144,42 @@ function distToSegment(px: number, py: number, x1: number, y1: number, x2: numbe
 	const dx = x2 - x1;
 	const dy = y2 - y1;
 	const len2 = dx * dx + dy * dy;
-	const k = len2 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2)) : 0;
+	const k = len2 ? clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1) : 0;
 	return Math.hypot(px - (x1 + k * dx), py - (y1 + k * dy));
+}
+
+function luminance(color: string): number {
+	const n = parseInt(color.slice(1), 16);
+	return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
 }
 
 /** Contrasting outline for text, so it stays readable on any picture. */
 function outlineFor(color: string): string {
-	const n = parseInt(color.slice(1), 16);
-	const lum = 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
-	return lum > 150 ? "rgba(0,0,0,0.75)" : "rgba(255,255,255,0.9)";
+	return luminance(color) > 150 ? "rgba(0,0,0,0.75)" : "rgba(255,255,255,0.9)";
+}
+
+/** Text color on a filled background of `color`. */
+function inkOn(color: string): string {
+	return luminance(color) > 165 ? "#1a1a1a" : "#ffffff";
+}
+
+/** Snap a direction to multiples of 15° (Shift while drawing an arrow or a straight line). */
+function snapAngle(x0: number, y0: number, x: number, y: number): Pt {
+	const len = Math.hypot(x - x0, y - y0);
+	const step = Math.PI / 12;
+	const a = Math.round(Math.atan2(y - y0, x - x0) / step) * step;
+	return { x: x0 + Math.cos(a) * len, y: y0 + Math.sin(a) * len };
+}
+
+function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+	const rr = Math.min(r, w / 2, h / 2);
+	ctx.beginPath();
+	ctx.moveTo(x + rr, y);
+	ctx.arcTo(x + w, y, x + w, y + h, rr);
+	ctx.arcTo(x + w, y + h, x, y + h, rr);
+	ctx.arcTo(x, y + h, x, y, rr);
+	ctx.arcTo(x, y, x + w, y, rr);
+	ctx.closePath();
 }
 
 export class ImageEditorModal extends Modal {
@@ -113,25 +188,36 @@ export class ImageEditorModal extends Modal {
 	private tool: Tool = "arrow";
 	private color = COLORS[0];
 	private sizeLevel = 1;
+	private textBg = false;
 	private canvas!: HTMLCanvasElement;
 	private stage!: HTMLDivElement;
 	private statusEl!: HTMLDivElement;
-	private textInput!: HTMLInputElement;
+	private textInput!: HTMLTextAreaElement;
 	private cropBox!: HTMLDivElement;
 	private cropGroup!: HTMLDivElement;
 	private cropSizeEl!: HTMLSpanElement;
 	private ratioBtns = new Map<string, HTMLButtonElement>();
 	private colorGroup!: HTMLDivElement;
 	private sizeGroup!: HTMLDivElement;
+	private textGroup!: HTMLDivElement;
+	private textBgBtn!: HTMLButtonElement;
 	private infoEl!: HTMLDivElement;
+	private zoomLabel!: HTMLButtonElement;
 	private toolBtns = new Map<Tool, HTMLButtonElement>();
 	private colorBtns: HTMLButtonElement[] = [];
 	private sizeBtns: HTMLButtonElement[] = [];
 	private undoBtn!: HTMLButtonElement;
 	private redoBtn!: HTMLButtonElement;
 	private saveBtn!: HTMLButtonElement;
-	private scale = 1;
+	/** Zoom factor and position of the picture's top-left corner in the stage (CSS pixels). */
+	private view = { scale: 1, x: 0, y: 0 };
+	/** Follow the window size until the user zooms or pans. */
+	private fitted = true;
+	private dpr = 1;
+	private checker: CanvasPattern | null = null;
 	private draft: Obj | null = null;
+	/** An annotation being moved or resized: shown in place of the stored one until released. */
+	private live: { index: number; obj: Obj } | null = null;
 	private cropRect: Rect | null = null;
 	private cropRatio: number | null = null;
 	private cropRatioKey = "free";
@@ -139,16 +225,26 @@ export class ImageEditorModal extends Modal {
 	private prevTool: Tool = "arrow";
 	private accent = "#7c5cff";
 	private selected = -1;
-	private drag: { mode: "draw" | "move"; x: number; y: number; orig?: Obj } | null = null;
+	private drag:
+		| { mode: "draw"; x: number; y: number }
+		| { mode: "move"; x: number; y: number; orig: Obj }
+		| { mode: "handle"; x: number; y: number; orig: Obj; handle: string }
+		| { mode: "pan"; sx: number; sy: number; vx: number; vy: number }
+		| null = null;
 	private textAt: { x: number; y: number; editIndex: number } | null = null;
+	private spaceDown = false;
 	private busy = false;
 	private escArmed = false;
 	private resizeObs: ResizeObserver | null = null;
+	private mosaicCache = new WeakMap<Obj, { base: HTMLCanvasElement; small: HTMLCanvasElement }>();
+	private cleanup: Array<() => void> = [];
 
 	constructor(
 		app: App,
 		private source: HTMLCanvasElement,
-		private format: { mime: string; ext: string },
+		private exportOptions: ExportOptions,
+		private prefs: EditorPrefs | null,
+		private onPrefs: (prefs: EditorPrefs) => void,
 		private onSave: SaveHandler,
 	) {
 		super(app);
@@ -172,22 +268,24 @@ export class ImageEditorModal extends Modal {
 
 	private undo(): void {
 		if (this.index <= 0) return;
-		this.index--;
-		this.selected = -1;
-		this.escArmed = false;
-		this.resetCropBox();
-		this.refreshButtons();
-		this.fit();
+		this.goTo(this.index - 1);
 	}
 
 	private redo(): void {
 		if (this.index >= this.history.length - 1) return;
-		this.index++;
+		this.goTo(this.index + 1);
+	}
+
+	private goTo(index: number): void {
+		const before = this.state.base;
+		this.index = index;
 		this.selected = -1;
 		this.escArmed = false;
 		this.resetCropBox();
 		this.refreshButtons();
-		this.fit();
+		if (before.width !== this.state.base.width || before.height !== this.state.base.height) this.fitView();
+		this.render();
+		this.updateOverlays();
 	}
 
 	get dirty(): boolean {
@@ -195,9 +293,35 @@ export class ImageEditorModal extends Modal {
 	}
 
 	/** Stroke width / text size / mosaic cell, relative to the picture so they look the same on any size. */
-	private unit(): number {
+	private unit(level = this.sizeLevel): number {
 		const b = this.state.base;
-		return Math.max(1, Math.max(b.width, b.height) / 400) * SIZE_LEVELS[this.sizeLevel];
+		return Math.max(1, Math.max(b.width, b.height) / 400) * SIZE_LEVELS[level];
+	}
+
+	private strokeWidth(): number {
+		return Math.max(1, Math.round(3 * this.unit()));
+	}
+
+	private highlightWidth(): number {
+		return Math.max(4, Math.round(12 * this.unit()));
+	}
+
+	private textSize(): number {
+		return Math.max(8, Math.round(16 * this.unit()));
+	}
+
+	private stepSize(): number {
+		return Math.max(6, Math.round(11 * this.unit()));
+	}
+
+	private mosaicCell(): number {
+		return Math.max(4, Math.round(6 * this.unit()));
+	}
+
+	private nextStep(): number {
+		let n = 0;
+		for (const o of this.state.objs) if (o.kind === "step") n = Math.max(n, o.n);
+		return n + 1;
 	}
 
 	// ── UI ─────────────────────────────────────────────────────────────
@@ -214,8 +338,17 @@ export class ImageEditorModal extends Modal {
 		this.index = 0;
 
 		this.accent = getComputedStyle(modalEl).getPropertyValue("--interactive-accent").trim() || this.accent;
+		if (this.prefs) {
+			if (COLORS.includes(this.prefs.color)) this.color = this.prefs.color;
+			if (this.prefs.size >= 0 && this.prefs.size < SIZE_LEVELS.length) this.sizeLevel = this.prefs.size;
+			this.textBg = !!this.prefs.textBg;
+		}
 
 		const bar = contentEl.createDiv({ cls: "nis-ed-toolbar" });
+		// clicking the toolbar must not take the focus out of the text being typed
+		bar.addEventListener("mousedown", (e) => {
+			if (this.textAt && (e.target as HTMLElement).closest("button")) e.preventDefault();
+		});
 		const group = (cls: string) => bar.createDiv({ cls: `nis-ed-group ${cls}` });
 		const button = (parent: HTMLElement, icon: string | string[], label: string, fn: () => void) => {
 			const b = parent.createEl("button", { cls: "nis-ed-btn clickable-icon", attr: { "aria-label": label } });
@@ -228,16 +361,20 @@ export class ImageEditorModal extends Modal {
 		};
 
 		const tools = group("nis-ed-tools");
-		const toolDefs: Array<[Tool, string[], string]> = [
-			["select", ["mouse-pointer-2", "mouse-pointer"], t("toolSelect")],
-			["crop", ["crop"], t("toolCrop")],
-			["arrow", ["move-up-right", "arrow-up-right"], t("toolArrow")],
-			["rect", ["square"], t("toolRect")],
-			["text", ["type"], t("toolText")],
-			["mosaic", ["nis-mosaic"], t("toolMosaic")],
+		const toolDefs: Array<[Tool, string[], Key]> = [
+			["select", ["mouse-pointer-2", "mouse-pointer"], "toolSelect"],
+			["crop", ["crop"], "toolCrop"],
+			["arrow", ["move-up-right", "arrow-up-right"], "toolArrow"],
+			["rect", ["square"], "toolRect"],
+			["ellipse", ["circle"], "toolEllipse"],
+			["pen", ["pencil", "pen"], "toolPen"],
+			["highlighter", ["highlighter", "nis-highlighter"], "toolHighlighter"],
+			["text", ["type"], "toolText"],
+			["step", ["nis-step"], "toolStep"],
+			["mosaic", ["nis-mosaic"], "toolMosaic"],
 		];
 		for (const [tool, icon, label] of toolDefs) {
-			this.toolBtns.set(tool, button(tools, icon, label, () => this.setTool(tool)));
+			this.toolBtns.set(tool, button(tools, icon, t(label), () => this.setTool(tool)));
 		}
 
 		this.colorGroup = group("nis-ed-colors");
@@ -248,6 +385,7 @@ export class ImageEditorModal extends Modal {
 			b.addEventListener("click", () => {
 				this.color = c;
 				this.applyToSelection({ color: c });
+				this.restyleTextInput();
 				this.refreshButtons();
 			});
 			this.colorBtns.push(b);
@@ -261,9 +399,19 @@ export class ImageEditorModal extends Modal {
 			b.addEventListener("click", () => {
 				this.sizeLevel = i;
 				this.applyToSelection({ size: true });
+				this.restyleTextInput();
 				this.refreshButtons();
 			});
 			this.sizeBtns.push(b);
+		});
+
+		// text options: shown for the text tool or a selected text
+		this.textGroup = group("nis-ed-textopts nis-hidden");
+		this.textBgBtn = button(this.textGroup, ["nis-text-bg"], t("textBg"), () => {
+			this.textBg = !this.textBg;
+			this.applyToSelection({ bg: this.textBg });
+			this.restyleTextInput();
+			this.refreshButtons();
 		});
 
 		// shown instead of colors and sizes while cropping
@@ -301,9 +449,9 @@ export class ImageEditorModal extends Modal {
 
 		this.stage = contentEl.createDiv({ cls: "nis-ed-stage" });
 		this.canvas = this.stage.createEl("canvas", { cls: "nis-ed-canvas" });
-		this.textInput = this.stage.createEl("input", {
+		this.textInput = this.stage.createEl("textarea", {
 			cls: "nis-ed-text nis-hidden",
-			attr: { type: "text", placeholder: t("textPlaceholder") },
+			attr: { rows: "1", placeholder: t("textPlaceholder"), spellcheck: "false" },
 		});
 		this.cropBox = this.stage.createDiv({ cls: "nis-ed-crop nis-hidden" });
 		const grid = this.cropBox.createDiv({ cls: "nis-ed-crop-grid" });
@@ -313,7 +461,21 @@ export class ImageEditorModal extends Modal {
 		const footer = contentEl.createDiv({ cls: "nis-ed-footer" });
 		this.statusEl = footer.createDiv({ cls: "nis-ed-status" });
 		this.infoEl = footer.createDiv({ cls: "nis-ed-info" });
+		const zoom = footer.createDiv({ cls: "nis-ed-zoom" });
+		button(zoom, ["zoom-out", "minus"], t("zoomOut"), () => this.zoomBy(1 / 1.25));
+		this.zoomLabel = zoom.createEl("button", { cls: "nis-ed-zoom-label", attr: { "aria-label": t("zoomActual") } });
+		this.zoomLabel.addEventListener("click", () => this.zoomTo(1));
+		button(zoom, ["zoom-in", "plus"], t("zoomIn"), () => this.zoomBy(1.25));
+		button(zoom, ["maximize", "expand", "scan"], t("zoomFit"), () => {
+			this.fitView();
+			this.render();
+			this.updateOverlays();
+		});
 		const actions = footer.createDiv({ cls: "nis-ed-actions" });
+		const copy = actions.createEl("button", { cls: "nis-ed-copy", attr: { "aria-label": t("copyResultDesc") } });
+		setIconSafe(copy.createSpan({ cls: "nis-ed-chip-icon" }), ["copy"]);
+		copy.createSpan({ text: t("copyResult") });
+		copy.addEventListener("click", () => void this.copyResult());
 		const cancel = actions.createEl("button", { text: t("cancel") });
 		cancel.addEventListener("click", () => this.requestClose());
 		this.saveBtn = actions.createEl("button", { cls: "mod-cta", text: t("editSave") });
@@ -323,10 +485,13 @@ export class ImageEditorModal extends Modal {
 		this.stage.addEventListener("pointermove", (e) => this.onMove(e));
 		this.stage.addEventListener("pointerup", (e) => this.onUp(e));
 		this.stage.addEventListener("pointercancel", (e) => this.onUp(e));
+		this.stage.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
+		// middle button: pan (and no auto-scroll)
+		this.stage.addEventListener("auxclick", (e) => e.preventDefault());
 		// with the pointer captured by the stage, clicks are reported on the stage
 		this.stage.addEventListener("dblclick", (e) => this.onDoubleClick(e));
 		this.textInput.addEventListener("keydown", (e) => {
-			if (e.key === "Enter" && !e.isComposing) {
+			if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
 				e.preventDefault();
 				this.commitText();
 			} else if (e.key === "Escape") {
@@ -335,18 +500,50 @@ export class ImageEditorModal extends Modal {
 				this.cancelText();
 			}
 		});
+		this.textInput.addEventListener("input", () => this.restyleTextInput());
 		this.textInput.addEventListener("blur", () => this.commitText());
+
+		// hold Space to pan
+		const win = doc.defaultView ?? window;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.code !== "Space" || this.textAt || e.repeat) return;
+			const tag = (e.target as HTMLElement)?.tagName;
+			if (tag === "INPUT" || tag === "TEXTAREA") return;
+			e.preventDefault();
+			this.spaceDown = true;
+			this.updateCursor();
+		};
+		const onKeyUp = (e: KeyboardEvent) => {
+			if (e.code !== "Space") return;
+			this.spaceDown = false;
+			this.updateCursor();
+		};
+		const onBlur = () => {
+			this.spaceDown = false;
+		};
+		doc.addEventListener("keydown", onKeyDown, true);
+		doc.addEventListener("keyup", onKeyUp, true);
+		win.addEventListener("blur", onBlur);
+		this.cleanup.push(() => {
+			doc.removeEventListener("keydown", onKeyDown, true);
+			doc.removeEventListener("keyup", onKeyUp, true);
+			win.removeEventListener("blur", onBlur);
+		});
 
 		this.registerKeys();
 		this.guardClose();
-		this.resizeObs = new ResizeObserver(() => this.fit());
+		this.resizeObs = new ResizeObserver(() => this.layout());
 		this.resizeObs.observe(this.stage);
-		this.setTool("arrow");
+		const start = this.prefs && (TOOLS as string[]).includes(this.prefs.tool) && this.prefs.tool !== "crop" ? (this.prefs.tool as Tool) : "arrow";
+		this.setTool(start);
 		this.refreshButtons();
-		this.fit();
+		this.layout();
 	}
 
 	onClose(): void {
+		this.onPrefs({ tool: this.tool === "crop" ? this.prevTool : this.tool, color: this.color, size: this.sizeLevel, textBg: this.textBg });
+		this.cleanup.forEach((f) => f());
+		this.cleanup = [];
 		this.resizeObs?.disconnect();
 		this.contentEl.empty();
 	}
@@ -362,13 +559,35 @@ export class ImageEditorModal extends Modal {
 		key(["Mod"], "z", () => this.undo());
 		key(["Mod", "Shift"], "z", () => this.redo());
 		key(["Mod"], "y", () => this.redo());
+		key(["Mod"], "c", () => void this.copyResult());
 		key([], "Delete", () => this.deleteSelected());
 		key([], "Backspace", () => this.deleteSelected());
 		key([], "Enter", () => {
 			if (this.tool === "crop") this.applyCrop();
 		});
-		const toolKeys: Record<string, Tool> = { v: "select", c: "crop", a: "arrow", r: "rect", t: "text", m: "mosaic" };
+		const toolKeys: Record<string, Tool> = {
+			v: "select",
+			c: "crop",
+			a: "arrow",
+			r: "rect",
+			o: "ellipse",
+			p: "pen",
+			h: "highlighter",
+			t: "text",
+			n: "step",
+			m: "mosaic",
+		};
 		for (const [k, tool] of Object.entries(toolKeys)) key([], k, () => this.setTool(tool));
+		key([], "=", () => this.zoomBy(1.25));
+		key(["Shift"], "=", () => this.zoomBy(1.25));
+		key([], "+", () => this.zoomBy(1.25));
+		key([], "-", () => this.zoomBy(1 / 1.25));
+		key([], "0", () => {
+			this.fitView();
+			this.render();
+			this.updateOverlays();
+		});
+		key([], "1", () => this.zoomTo(1));
 	}
 
 	/**
@@ -380,6 +599,7 @@ export class ImageEditorModal extends Modal {
 		if (this.tool === "crop") return this.cancelCrop();
 		if (this.selected >= 0) {
 			this.selected = -1;
+			this.refreshButtons();
 			this.render();
 			return;
 		}
@@ -417,6 +637,30 @@ export class ImageEditorModal extends Modal {
 		this.statusEl.toggleClass("mod-error", isError);
 	}
 
+	/** A short tip for the current tool. */
+	private toolHint(): string {
+		switch (this.tool) {
+			case "crop":
+				return t("cropHint");
+			case "select":
+				return t("hintSelect");
+			case "arrow":
+				return t("hintArrow");
+			case "rect":
+			case "ellipse":
+				return t("hintShape");
+			case "pen":
+			case "highlighter":
+				return t("hintPen");
+			case "text":
+				return t("hintText");
+			case "step":
+				return tf("hintStep", { n: this.nextStep() });
+			default:
+				return "";
+		}
+	}
+
 	private setTool(tool: Tool): void {
 		if (this.textAt) this.commitText();
 		if (tool === "crop" && this.tool === "crop") return;
@@ -425,11 +669,14 @@ export class ImageEditorModal extends Modal {
 		if (tool === "crop") this.enterCrop();
 		else this.exitCrop();
 		if (tool !== "select") this.selected = -1;
-		this.canvas.toggleClass("is-select", tool === "select");
-		this.canvas.toggleClass("is-crop", tool === "crop");
-		this.setStatus(tool === "crop" ? t("cropHint") : "");
+		this.setStatus(this.toolHint());
 		this.refreshButtons();
+		this.updateCursor();
 		this.render();
+	}
+
+	private selectedObj(): Obj | undefined {
+		return this.selected >= 0 ? this.state.objs[this.selected] : undefined;
 	}
 
 	private refreshButtons(): void {
@@ -440,67 +687,197 @@ export class ImageEditorModal extends Modal {
 		this.colorGroup?.toggleClass("nis-hidden", cropping);
 		this.sizeGroup?.toggleClass("nis-hidden", cropping);
 		this.cropGroup?.toggleClass("nis-hidden", !cropping);
-		const sel = this.tool === "select" ? this.state.objs[this.selected] : undefined;
+		const sel = this.selectedObj();
 		// mosaic has no color
 		this.colorGroup?.toggleClass("is-inactive", this.tool === "mosaic" || sel?.kind === "mosaic");
+		const textish = this.tool === "text" || sel?.kind === "text";
+		this.textGroup?.toggleClass("nis-hidden", cropping || !textish);
+		this.textBgBtn?.toggleClass("is-active", sel?.kind === "text" ? sel.bg : this.textBg);
 		this.undoBtn?.toggleClass("is-disabled", this.index <= 0);
 		this.redoBtn?.toggleClass("is-disabled", this.index >= this.history.length - 1);
 	}
 
-	// ── layout & drawing ───────────────────────────────────────────────
+	// ── view: zoom & pan ───────────────────────────────────────────────
 
-	private fit(): void {
+	/** Size the canvas to the stage, then keep the picture fitted (or in place). */
+	private layout(): void {
 		if (!this.stage) return;
-		const b = this.state.base;
-		// leave room around the picture for the crop handles
-		const sw = this.stage.clientWidth - 48;
-		const sh = this.stage.clientHeight - 48;
-		this.scale = Math.max(0.02, Math.min(1, sw / b.width, sh / b.height));
 		const win = this.canvas.ownerDocument.defaultView ?? window;
-		const dpr = win.devicePixelRatio || 1;
-		this.canvas.width = Math.max(1, Math.round(b.width * this.scale * dpr));
-		this.canvas.height = Math.max(1, Math.round(b.height * this.scale * dpr));
-		this.canvas.setCssStyles({ width: `${b.width * this.scale}px`, height: `${b.height * this.scale}px` });
-		this.infoEl?.setText(`${b.width} × ${b.height} px · ${Math.round(this.scale * 100)}%`);
+		this.dpr = win.devicePixelRatio || 1;
+		const w = this.stage.clientWidth;
+		const h = this.stage.clientHeight;
+		this.canvas.width = Math.max(1, Math.round(w * this.dpr));
+		this.canvas.height = Math.max(1, Math.round(h * this.dpr));
+		this.canvas.setCssStyles({ width: `${w}px`, height: `${h}px` });
+		if (this.fitted) this.fitView();
+		else this.clampView();
 		this.render();
+		this.updateOverlays();
+	}
+
+	/** The whole picture in view, at most at 100 %. */
+	private fitView(): void {
+		const b = this.state.base;
+		const sw = this.stage.clientWidth;
+		const sh = this.stage.clientHeight;
+		const s = clamp(Math.min(1, (sw - 2 * FIT_MARGIN) / b.width, (sh - 2 * FIT_MARGIN) / b.height), MIN_ZOOM, 1);
+		this.view = { scale: s, x: (sw - b.width * s) / 2, y: (sh - b.height * s) / 2 };
+		this.fitted = true;
+		this.updateZoomLabel();
+	}
+
+	/** Keep at least a strip of the picture on screen. */
+	private clampView(): void {
+		const b = this.state.base;
+		const sw = this.stage.clientWidth;
+		const sh = this.stage.clientHeight;
+		const w = b.width * this.view.scale;
+		const h = b.height * this.view.scale;
+		const keep = 48;
+		this.view.x = clamp(this.view.x, Math.min(keep - w, (sw - w) / 2), Math.max(sw - keep, (sw - w) / 2));
+		this.view.y = clamp(this.view.y, Math.min(keep - h, (sh - h) / 2), Math.max(sh - keep, (sh - h) / 2));
+		this.updateZoomLabel();
+	}
+
+	/** Zoom to `scale`, keeping the point (cx, cy) of the stage still (default: its centre). */
+	private zoomTo(scale: number, cx?: number, cy?: number): void {
+		const s = clamp(scale, MIN_ZOOM, MAX_ZOOM);
+		const px = cx ?? this.stage.clientWidth / 2;
+		const py = cy ?? this.stage.clientHeight / 2;
+		const ix = (px - this.view.x) / this.view.scale;
+		const iy = (py - this.view.y) / this.view.scale;
+		this.view = { scale: s, x: px - ix * s, y: py - iy * s };
+		this.fitted = false;
+		this.clampView();
+		this.render();
+		this.updateOverlays();
+	}
+
+	private zoomBy(factor: number, cx?: number, cy?: number): void {
+		this.zoomTo(this.view.scale * factor, cx, cy);
+	}
+
+	private updateZoomLabel(): void {
+		this.zoomLabel?.setText(`${Math.round(this.view.scale * 100)}%`);
+		const b = this.state.base;
+		this.infoEl?.setText(`${b.width} × ${b.height} px`);
+	}
+
+	private onWheel(e: WheelEvent): void {
+		e.preventDefault();
+		const r = this.stage.getBoundingClientRect();
+		if (e.ctrlKey || e.metaKey) {
+			// mouse wheel with Ctrl/⌘, or a trackpad pinch
+			const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025));
+			this.zoomBy(factor, e.clientX - r.left, e.clientY - r.top);
+			return;
+		}
+		const k = e.deltaMode === 1 ? 16 : 1;
+		let dx = e.deltaX * k;
+		let dy = e.deltaY * k;
+		if (e.shiftKey && !dx) {
+			dx = dy;
+			dy = 0;
+		}
+		this.view.x -= dx;
+		this.view.y -= dy;
+		this.fitted = false;
+		this.clampView();
+		this.render();
+		this.updateOverlays();
+	}
+
+	/** Keep the HTML parts over the canvas (crop box, text box) in place after a zoom or pan. */
+	private updateOverlays(): void {
 		this.updateCrop();
+		if (this.textAt) this.restyleTextInput();
+	}
+
+	// ── drawing ────────────────────────────────────────────────────────
+
+	private checkerPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+		if (this.checker) return this.checker;
+		const c = newCanvas(this.canvas.ownerDocument, 16, 16);
+		const cctx = ctx2d(c);
+		cctx.fillStyle = "#ffffff";
+		cctx.fillRect(0, 0, 16, 16);
+		cctx.fillStyle = "#e3e3e3";
+		cctx.fillRect(0, 0, 8, 8);
+		cctx.fillRect(8, 8, 8, 8);
+		this.checker = ctx.createPattern(c, "repeat");
+		return this.checker;
+	}
+
+	/** The annotations as shown now: with a move / resize in progress and without the text being typed. */
+	private shownObjs(): Obj[] {
+		const editing = this.textAt?.editIndex ?? -1;
+		const objs: Obj[] = [];
+		this.state.objs.forEach((o, i) => {
+			if (i === editing) return;
+			objs.push(this.live && this.live.index === i ? this.live.obj : o);
+		});
+		if (this.draft) objs.push(this.draft);
+		return objs;
 	}
 
 	private render(): void {
 		if (!this.canvas) return;
 		const ctx = ctx2d(this.canvas);
-		const k = this.canvas.width / this.state.base.width;
+		const { scale: s, x, y } = this.view;
+		const d = this.dpr;
+		const b = this.state.base;
 		ctx.setTransform(1, 0, 0, 1, 0, 0);
 		ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-		ctx.setTransform(k, 0, 0, k, 0, 0);
-		// the text being edited is shown in the input box instead
-		const editing = this.textAt?.editIndex ?? -1;
-		const objs = this.state.objs.filter((_, i) => i !== editing);
-		if (this.draft) objs.push(this.draft);
-		this.paint(ctx, this.state.base, objs);
 
-		if (this.selected >= 0 && this.state.objs[this.selected]) {
-			const r = this.bounds(ctx, this.state.objs[this.selected]);
-			const pad = 5 / this.scale;
-			ctx.save();
-			ctx.lineWidth = 1.5 / this.scale;
-			ctx.strokeStyle = this.accent;
-			ctx.setLineDash([5 / this.scale, 3 / this.scale]);
+		// the picture's shadow and a checkerboard behind transparent pixels
+		ctx.setTransform(d, 0, 0, d, 0, 0);
+		ctx.save();
+		ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+		ctx.shadowBlur = 24;
+		ctx.shadowOffsetY = 6;
+		ctx.fillStyle = "#ffffff";
+		ctx.fillRect(x, y, b.width * s, b.height * s);
+		ctx.restore();
+		const pattern = this.checkerPattern(ctx);
+		if (pattern) {
+			ctx.fillStyle = pattern;
+			ctx.fillRect(x, y, b.width * s, b.height * s);
+		}
+
+		ctx.setTransform(d * s, 0, 0, d * s, d * x, d * y);
+		// individual pixels only when zoomed in far (precise work); smooth otherwise
+		ctx.imageSmoothingEnabled = s < 4;
+		ctx.imageSmoothingQuality = "high";
+		this.paint(ctx, b, this.shownObjs());
+		ctx.imageSmoothingEnabled = true;
+
+		const sel = this.selected >= 0 ? (this.live?.index === this.selected ? this.live.obj : this.state.objs[this.selected]) : null;
+		if (sel && this.textAt?.editIndex !== this.selected) this.paintSelection(ctx, sel);
+	}
+
+	/** Dashed outline and control points of the selected annotation (sizes in screen pixels). */
+	private paintSelection(ctx: CanvasRenderingContext2D, o: Obj): void {
+		const s = this.view.scale;
+		ctx.save();
+		ctx.lineWidth = 1.5 / s;
+		ctx.strokeStyle = this.accent;
+		if (o.kind !== "arrow") {
+			const r = this.bounds(ctx, o);
+			const pad = 4 / s;
+			ctx.setLineDash([5 / s, 3 / s]);
 			ctx.strokeRect(r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad);
 			ctx.setLineDash([]);
-			const k = 7 / this.scale;
-			ctx.fillStyle = "#fff";
-			for (const [cx, cy] of [
-				[r.x - pad, r.y - pad],
-				[r.x + r.w + pad, r.y - pad],
-				[r.x - pad, r.y + r.h + pad],
-				[r.x + r.w + pad, r.y + r.h + pad],
-			]) {
-				ctx.fillRect(cx - k / 2, cy - k / 2, k, k);
-				ctx.strokeRect(cx - k / 2, cy - k / 2, k, k);
-			}
-			ctx.restore();
 		}
+		const k = 8 / s;
+		for (const h of this.handlesOf(ctx, o)) {
+			ctx.fillStyle = "#ffffff";
+			ctx.beginPath();
+			if (o.kind === "arrow") ctx.arc(h.x, h.y, k * 0.6, 0, Math.PI * 2);
+			else ctx.rect(h.x - k / 2, h.y - k / 2, k, k);
+			ctx.fill();
+			ctx.stroke();
+		}
+		ctx.restore();
 	}
 
 	/** Draw the picture with its annotations (also used for export at full size). */
@@ -508,26 +885,40 @@ export class ImageEditorModal extends Modal {
 		ctx.drawImage(base, 0, 0);
 		for (const o of objs) if (o.kind === "mosaic") this.paintMosaic(ctx, base, o);
 		for (const o of objs) {
-			if (o.kind === "arrow") this.paintArrow(ctx, o);
-			else if (o.kind === "rect") {
-				const r = normRect(o);
-				ctx.save();
-				ctx.strokeStyle = o.color;
-				ctx.lineWidth = o.width;
-				ctx.lineJoin = "round";
-				ctx.strokeRect(r.x, r.y, r.w, r.h);
-				ctx.restore();
-			} else if (o.kind === "text") {
-				ctx.save();
-				ctx.font = `600 ${o.size}px sans-serif`;
-				ctx.textBaseline = "top";
-				ctx.lineJoin = "round";
-				ctx.lineWidth = Math.max(2, o.size / 7);
-				ctx.strokeStyle = outlineFor(o.color);
-				ctx.strokeText(o.text, o.x, o.y);
-				ctx.fillStyle = o.color;
-				ctx.fillText(o.text, o.x, o.y);
-				ctx.restore();
+			switch (o.kind) {
+				case "arrow":
+					this.paintArrow(ctx, o);
+					break;
+				case "rect": {
+					const r = normRect(o);
+					ctx.save();
+					ctx.strokeStyle = o.color;
+					ctx.lineWidth = o.width;
+					ctx.lineJoin = "round";
+					ctx.strokeRect(r.x, r.y, r.w, r.h);
+					ctx.restore();
+					break;
+				}
+				case "ellipse": {
+					const r = normRect(o);
+					ctx.save();
+					ctx.strokeStyle = o.color;
+					ctx.lineWidth = o.width;
+					ctx.beginPath();
+					ctx.ellipse(r.x + r.w / 2, r.y + r.h / 2, Math.max(0.5, r.w / 2), Math.max(0.5, r.h / 2), 0, 0, Math.PI * 2);
+					ctx.stroke();
+					ctx.restore();
+					break;
+				}
+				case "pen":
+					this.paintPen(ctx, o);
+					break;
+				case "text":
+					this.paintText(ctx, o);
+					break;
+				case "step":
+					this.paintStep(ctx, o);
+					break;
 			}
 		}
 	}
@@ -555,6 +946,98 @@ export class ImageEditorModal extends Modal {
 		ctx.restore();
 	}
 
+	/** A smooth freehand line through the points (a highlighter is wide and see-through). */
+	private paintPen(ctx: CanvasRenderingContext2D, o: Extract<Obj, { kind: "pen" }>): void {
+		const p = o.pts;
+		if (p.length < 2) return;
+		ctx.save();
+		ctx.strokeStyle = o.color;
+		ctx.lineWidth = o.width;
+		ctx.lineCap = "round";
+		ctx.lineJoin = "round";
+		if (o.highlight) ctx.globalAlpha = 0.4;
+		ctx.beginPath();
+		ctx.moveTo(p[0], p[1]);
+		if (p.length === 2) ctx.lineTo(p[0] + 0.01, p[1]);
+		else if (p.length === 4) ctx.lineTo(p[2], p[3]);
+		else {
+			for (let i = 2; i < p.length - 2; i += 2) {
+				const mx = (p[i] + p[i + 2]) / 2;
+				const my = (p[i + 1] + p[i + 3]) / 2;
+				ctx.quadraticCurveTo(p[i], p[i + 1], mx, my);
+			}
+			ctx.lineTo(p[p.length - 2], p[p.length - 1]);
+		}
+		ctx.stroke();
+		ctx.restore();
+	}
+
+	private textFont(size: number): string {
+		return `600 ${size}px ${ANNOTATION_FONT}`;
+	}
+
+	/** Size of a (multi-line) text and, with a background, the padding around it. */
+	private textBox(ctx: CanvasRenderingContext2D, o: Extract<Obj, { kind: "text" }>): Rect & { pad: number } {
+		ctx.save();
+		ctx.font = this.textFont(o.size);
+		const lines = o.text.split("\n");
+		const w = Math.max(...lines.map((l) => ctx.measureText(l).width), o.size * 0.5);
+		ctx.restore();
+		const h = lines.length * o.size * LINE_HEIGHT;
+		const pad = o.bg ? o.size * 0.35 : 0;
+		return { x: o.x - pad, y: o.y - pad, w: w + 2 * pad, h: h + 2 * pad, pad };
+	}
+
+	private paintText(ctx: CanvasRenderingContext2D, o: Extract<Obj, { kind: "text" }>): void {
+		const lines = o.text.split("\n");
+		const lh = o.size * LINE_HEIGHT;
+		ctx.save();
+		ctx.font = this.textFont(o.size);
+		ctx.textBaseline = "middle";
+		if (o.bg) {
+			const box = this.textBox(ctx, o);
+			ctx.fillStyle = o.color;
+			roundRectPath(ctx, box.x, box.y, box.w, box.h, o.size * 0.3);
+			ctx.fill();
+			ctx.fillStyle = inkOn(o.color);
+			lines.forEach((l, i) => ctx.fillText(l, o.x, o.y + i * lh + lh / 2));
+		} else {
+			ctx.lineJoin = "round";
+			ctx.lineWidth = Math.max(2, o.size / 7);
+			ctx.strokeStyle = outlineFor(o.color);
+			ctx.fillStyle = o.color;
+			lines.forEach((l, i) => {
+				ctx.strokeText(l, o.x, o.y + i * lh + lh / 2);
+				ctx.fillText(l, o.x, o.y + i * lh + lh / 2);
+			});
+		}
+		ctx.restore();
+	}
+
+	/** A numbered marker: a filled circle with a white ring and the number. */
+	private paintStep(ctx: CanvasRenderingContext2D, o: Extract<Obj, { kind: "step" }>): void {
+		const r = o.size;
+		ctx.save();
+		ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+		ctx.shadowBlur = r * 0.35;
+		ctx.shadowOffsetY = r * 0.08;
+		ctx.fillStyle = o.color;
+		ctx.beginPath();
+		ctx.arc(o.x, o.y, r, 0, Math.PI * 2);
+		ctx.fill();
+		ctx.shadowColor = "transparent";
+		ctx.lineWidth = Math.max(1.5, r * 0.14);
+		ctx.strokeStyle = luminance(o.color) > 200 ? "rgba(0,0,0,0.6)" : "#ffffff";
+		ctx.stroke();
+		const label = String(o.n);
+		ctx.fillStyle = inkOn(o.color);
+		ctx.font = `700 ${r * (label.length > 1 ? 0.95 : 1.15)}px ${ANNOTATION_FONT}`;
+		ctx.textAlign = "center";
+		ctx.textBaseline = "middle";
+		ctx.fillText(label, o.x, o.y + r * 0.04);
+		ctx.restore();
+	}
+
 	/** Pixelate the picture under the rectangle: shrink that area to one pixel per cell, then enlarge without smoothing. */
 	private paintMosaic(ctx: CanvasRenderingContext2D, base: HTMLCanvasElement, o: Extract<Obj, { kind: "mosaic" }>): void {
 		const r = normRect(o);
@@ -565,41 +1048,166 @@ export class ImageEditorModal extends Modal {
 		if (w < 1 || h < 1) return;
 		const cw = Math.max(1, Math.ceil(w / o.cell));
 		const ch = Math.max(1, Math.ceil(h / o.cell));
-		const small = newCanvas(base.ownerDocument, cw, ch);
-		const sctx = ctx2d(small);
-		sctx.imageSmoothingEnabled = true;
-		sctx.imageSmoothingQuality = "high";
-		sctx.drawImage(base, x, y, w, h, 0, 0, cw, ch);
+		let small = this.mosaicCache.get(o)?.base === base ? this.mosaicCache.get(o)!.small : null;
+		if (!small) {
+			small = newCanvas(base.ownerDocument, cw, ch);
+			const sctx = ctx2d(small);
+			sctx.imageSmoothingEnabled = true;
+			sctx.imageSmoothingQuality = "high";
+			sctx.drawImage(base, x, y, w, h, 0, 0, cw, ch);
+			this.mosaicCache.set(o, { base, small });
+		}
 		ctx.save();
+		ctx.beginPath();
+		ctx.rect(x, y, w, h);
+		ctx.clip();
 		ctx.imageSmoothingEnabled = false;
 		ctx.drawImage(small, 0, 0, cw, ch, x, y, cw * o.cell, ch * o.cell);
 		ctx.restore();
-		// keep the mosaic inside its rectangle (the last cells may overhang)
-		if (cw * o.cell > w || ch * o.cell > h) {
-			ctx.save();
-			ctx.beginPath();
-			ctx.rect(x + w, y, cw * o.cell - w, ch * o.cell);
-			ctx.rect(x, y + h, cw * o.cell, ch * o.cell - h);
-			ctx.clip();
-			ctx.drawImage(base, 0, 0);
-			ctx.restore();
-		}
 	}
 
 	private bounds(ctx: CanvasRenderingContext2D, o: Obj): Rect {
+		switch (o.kind) {
+			case "arrow": {
+				const p = o.width * 2;
+				const r = normRect({ x: o.x1, y: o.y1, w: o.x2 - o.x1, h: o.y2 - o.y1 });
+				return { x: r.x - p, y: r.y - p, w: r.w + 2 * p, h: r.h + 2 * p };
+			}
+			case "pen": {
+				let x0 = Infinity;
+				let y0 = Infinity;
+				let x1 = -Infinity;
+				let y1 = -Infinity;
+				for (let i = 0; i < o.pts.length; i += 2) {
+					x0 = Math.min(x0, o.pts[i]);
+					x1 = Math.max(x1, o.pts[i]);
+					y0 = Math.min(y0, o.pts[i + 1]);
+					y1 = Math.max(y1, o.pts[i + 1]);
+				}
+				const p = o.width / 2;
+				return { x: x0 - p, y: y0 - p, w: x1 - x0 + 2 * p, h: y1 - y0 + 2 * p };
+			}
+			case "text": {
+				const b = this.textBox(ctx, o);
+				return { x: b.x, y: b.y, w: b.w, h: b.h };
+			}
+			case "step":
+				return { x: o.x - o.size, y: o.y - o.size, w: 2 * o.size, h: 2 * o.size };
+			default:
+				return normRect(o);
+		}
+	}
+
+	/** Control points of an annotation, in image pixels. */
+	private handlesOf(ctx: CanvasRenderingContext2D, o: Obj): Handle[] {
 		if (o.kind === "arrow") {
-			const p = o.width * 2;
-			const r = normRect({ x: o.x1, y: o.y1, w: o.x2 - o.x1, h: o.y2 - o.y1 });
-			return { x: r.x - p, y: r.y - p, w: r.w + 2 * p, h: r.h + 2 * p };
+			return [
+				{ id: "p1", x: o.x1, y: o.y1 },
+				{ id: "p2", x: o.x2, y: o.y2 },
+			];
 		}
-		if (o.kind === "text") {
-			ctx.save();
-			ctx.font = `600 ${o.size}px sans-serif`;
-			const w = ctx.measureText(o.text).width;
-			ctx.restore();
-			return { x: o.x, y: o.y, w, h: o.size * 1.15 };
+		const r = this.bounds(ctx, o);
+		const pad = o.kind === "rect" || o.kind === "ellipse" || o.kind === "mosaic" ? 0 : 4 / this.view.scale;
+		const L = r.x - pad;
+		const T = r.y - pad;
+		const R = r.x + r.w + pad;
+		const B = r.y + r.h + pad;
+		if (o.kind === "text" || o.kind === "step") return [{ id: "se", x: R, y: B }];
+		const corners: Handle[] = [
+			{ id: "nw", x: L, y: T },
+			{ id: "ne", x: R, y: T },
+			{ id: "se", x: R, y: B },
+			{ id: "sw", x: L, y: B },
+		];
+		if (o.kind === "pen") return corners;
+		return [
+			...corners,
+			{ id: "n", x: (L + R) / 2, y: T },
+			{ id: "e", x: R, y: (T + B) / 2 },
+			{ id: "s", x: (L + R) / 2, y: B },
+			{ id: "w", x: L, y: (T + B) / 2 },
+		];
+	}
+
+	/** The selected annotation's control point under the pointer, if any. */
+	private handleAt(p: Pt): string | null {
+		const o = this.selectedObj();
+		if (!o) return null;
+		const tol = 9 / this.view.scale;
+		const ctx = ctx2d(this.canvas);
+		let best: string | null = null;
+		let bestD = Infinity;
+		for (const h of this.handlesOf(ctx, o)) {
+			const d = Math.hypot(h.x - p.x, h.y - p.y);
+			if (d <= tol && d < bestD) {
+				best = h.id;
+				bestD = d;
+			}
 		}
-		return normRect(o);
+		return best;
+	}
+
+	/** An annotation resized by dragging one of its control points by (dx, dy). */
+	private resized(o: Obj, handle: string, dx: number, dy: number, keepRatio: boolean): Obj {
+		const ctx = ctx2d(this.canvas);
+		switch (o.kind) {
+			case "arrow": {
+				const fixed = handle === "p1" ? { x: o.x2, y: o.y2 } : { x: o.x1, y: o.y1 };
+				let p = handle === "p1" ? { x: o.x1 + dx, y: o.y1 + dy } : { x: o.x2 + dx, y: o.y2 + dy };
+				if (keepRatio) p = snapAngle(fixed.x, fixed.y, p.x, p.y);
+				return handle === "p1" ? { ...o, x1: p.x, y1: p.y } : { ...o, x2: p.x, y2: p.y };
+			}
+			case "text": {
+				const b = this.bounds(ctx, o);
+				const k = clamp((b.w + dx) / Math.max(1, b.w), 0.1, 20);
+				return { ...o, size: clamp(Math.round(o.size * k), 6, 2000) };
+			}
+			case "step": {
+				const k = clamp((o.size * 2 + dx + dy) / Math.max(1, o.size * 2), 0.1, 20);
+				return { ...o, size: clamp(Math.round(o.size * k), 4, 2000) };
+			}
+			case "pen": {
+				const b = this.bounds(ctx, o);
+				const west = handle.includes("w");
+				const north = handle.includes("n");
+				const ax = west ? b.x + b.w : b.x;
+				const ay = north ? b.y + b.h : b.y;
+				let sx = Math.max(0.05, (b.w + (west ? -dx : dx)) / Math.max(1, b.w));
+				let sy = Math.max(0.05, (b.h + (north ? -dy : dy)) / Math.max(1, b.h));
+				if (keepRatio) sx = sy = Math.max(sx, sy);
+				const pts = o.pts.map((v, i) => (i % 2 === 0 ? ax + (v - ax) * sx : ay + (v - ay) * sy));
+				return { ...o, pts };
+			}
+			default: {
+				const r = normRect(o);
+				let L = r.x;
+				let T = r.y;
+				let R = r.x + r.w;
+				let B = r.y + r.h;
+				if (handle.includes("w")) L += dx;
+				if (handle.includes("e")) R += dx;
+				if (handle.includes("n")) T += dy;
+				if (handle.includes("s")) B += dy;
+				if (keepRatio && handle.length === 2 && r.w > 0 && r.h > 0) {
+					// corner with Shift: keep the shape, measured from the opposite corner
+					const k = Math.max(Math.abs(R - L) / r.w, Math.abs(B - T) / r.h);
+					const w = r.w * k;
+					const h = r.h * k;
+					if (handle.includes("w")) L = R - w;
+					else R = L + w;
+					if (handle.includes("n")) T = B - h;
+					else B = T + h;
+				}
+				const n = normRect({ x: L, y: T, w: R - L, h: B - T });
+				return { ...o, x: n.x, y: n.y, w: Math.max(2, n.w), h: Math.max(2, n.h) };
+			}
+		}
+	}
+
+	private moved(o: Obj, dx: number, dy: number): Obj {
+		if (o.kind === "arrow") return { ...o, x1: o.x1 + dx, y1: o.y1 + dy, x2: o.x2 + dx, y2: o.y2 + dy };
+		if (o.kind === "pen") return { ...o, pts: o.pts.map((v, i) => v + (i % 2 === 0 ? dx : dy)) };
+		return { ...o, x: o.x + dx, y: o.y + dy };
 	}
 
 	// ── pointer interaction ────────────────────────────────────────────
@@ -607,18 +1215,29 @@ export class ImageEditorModal extends Modal {
 	private toImage(e: { clientX: number; clientY: number }, clampToImage = true): Pt {
 		const r = this.canvas.getBoundingClientRect();
 		const b = this.state.base;
-		const x = ((e.clientX - r.left) / r.width) * b.width;
-		const y = ((e.clientY - r.top) / r.height) * b.height;
+		const x = (e.clientX - r.left - this.view.x) / this.view.scale;
+		const y = (e.clientY - r.top - this.view.y) / this.view.scale;
 		return clampToImage ? { x: clamp(x, 0, b.width), y: clamp(y, 0, b.height) } : { x, y };
 	}
 
 	private hit(x: number, y: number): number {
 		const ctx = ctx2d(this.canvas);
-		const tol = 8 / this.scale;
+		const tol = 8 / this.view.scale;
 		for (let i = this.state.objs.length - 1; i >= 0; i--) {
 			const o = this.state.objs[i];
 			if (o.kind === "arrow") {
 				if (distToSegment(x, y, o.x1, o.y1, o.x2, o.y2) <= Math.max(tol, o.width)) return i;
+				continue;
+			}
+			if (o.kind === "pen") {
+				const p = o.pts;
+				const reach = Math.max(tol, o.width / 2);
+				if (p.length === 2 && Math.hypot(x - p[0], y - p[1]) <= reach) return i;
+				for (let k = 0; k + 3 < p.length; k += 2) if (distToSegment(x, y, p[k], p[k + 1], p[k + 2], p[k + 3]) <= reach) return i;
+				continue;
+			}
+			if (o.kind === "step") {
+				if (Math.hypot(x - o.x, y - o.y) <= o.size + tol) return i;
 				continue;
 			}
 			const r = this.bounds(ctx, o);
@@ -627,43 +1246,96 @@ export class ImageEditorModal extends Modal {
 		return -1;
 	}
 
+	private updateCursor(p?: Pt): void {
+		if (!this.canvas) return;
+		let cursor = "crosshair";
+		if (this.drag?.mode === "pan") cursor = "grabbing";
+		else if (this.spaceDown) cursor = "grab";
+		else if (this.drag?.mode === "move") cursor = "move";
+		else if (this.drag?.mode === "handle") cursor = HANDLE_CURSORS[this.drag.handle] ?? "crosshair";
+		else if (p && this.tool !== "crop") {
+			const h = this.handleAt(p);
+			if (h) cursor = HANDLE_CURSORS[h] ?? "crosshair";
+			else if (this.tool === "select") cursor = this.hit(p.x, p.y) >= 0 ? "move" : "default";
+			else if (this.tool === "text") cursor = "text";
+		} else if (this.tool === "select") cursor = "default";
+		else if (this.tool === "text") cursor = "text";
+		this.canvas.setCssStyles({ cursor });
+	}
+
 	private onDown(e: PointerEvent): void {
-		if (e.button !== 0 || this.busy) return;
+		if (this.busy) return;
 		const target = e.target as HTMLElement;
+		if (target === this.textInput) return;
+		// pan: middle button, or hold Space
+		if (e.button === 1 || (e.button === 0 && this.spaceDown)) {
+			e.preventDefault();
+			this.stage.setPointerCapture(e.pointerId);
+			this.drag = { mode: "pan", sx: e.clientX, sy: e.clientY, vx: this.view.x, vy: this.view.y };
+			this.updateCursor();
+			return;
+		}
+		if (e.button !== 0) return;
 		if (this.tool === "crop") {
-			if (target === this.textInput) return;
 			this.startCropDrag(e, target);
 			return;
 		}
 		if (target !== this.canvas) return;
 		if (this.textAt) this.commitText();
-		const p = this.toImage(e);
+		const p = this.toImage(e, false);
 		this.stage.setPointerCapture(e.pointerId);
-		const u = this.unit();
+
+		// a control point of the selected annotation (works with any tool)
+		const handle = this.handleAt(p);
+		const sel = this.selectedObj();
+		if (handle && sel) {
+			this.drag = { mode: "handle", x: p.x, y: p.y, orig: sel, handle };
+			this.updateCursor(p);
+			return;
+		}
+
+		const c = this.toImage(e);
+		const color = this.color;
 		switch (this.tool) {
 			case "select": {
 				this.selected = this.hit(p.x, p.y);
-				if (this.selected >= 0) this.drag = { mode: "move", x: p.x, y: p.y, orig: this.state.objs[this.selected] };
+				const o = this.selectedObj();
+				if (o) this.drag = { mode: "move", x: p.x, y: p.y, orig: o };
 				this.refreshButtons();
+				this.updateCursor(p);
 				this.render();
 				return;
 			}
 			case "arrow":
-				this.draft = { kind: "arrow", x1: p.x, y1: p.y, x2: p.x, y2: p.y, color: this.color, width: Math.round(3 * u) };
+				this.draft = { kind: "arrow", x1: c.x, y1: c.y, x2: c.x, y2: c.y, color, width: this.strokeWidth() };
 				break;
 			case "rect":
-				this.draft = { kind: "rect", x: p.x, y: p.y, w: 0, h: 0, color: this.color, width: Math.round(3 * u) };
+				this.draft = { kind: "rect", x: c.x, y: c.y, w: 0, h: 0, color, width: this.strokeWidth() };
+				break;
+			case "ellipse":
+				this.draft = { kind: "ellipse", x: c.x, y: c.y, w: 0, h: 0, color, width: this.strokeWidth() };
+				break;
+			case "pen":
+				this.draft = { kind: "pen", pts: [c.x, c.y], color, width: this.strokeWidth(), highlight: false };
+				break;
+			case "highlighter":
+				this.draft = { kind: "pen", pts: [c.x, c.y], color, width: this.highlightWidth(), highlight: true };
+				break;
+			case "step":
+				this.draft = { kind: "step", x: c.x, y: c.y, n: this.nextStep(), color, size: this.stepSize() };
 				break;
 			case "mosaic":
-				this.draft = { kind: "mosaic", x: p.x, y: p.y, w: 0, h: 0, cell: Math.max(4, Math.round(6 * u)) };
+				this.draft = { kind: "mosaic", x: c.x, y: c.y, w: 0, h: 0, cell: this.mosaicCell() };
 				break;
 			case "text":
 				e.preventDefault(); // keep the focus in the text box that opens now
 				this.stage.releasePointerCapture(e.pointerId);
-				this.startText(p.x, p.y, -1);
+				this.startText(c.x, c.y, -1);
 				return;
 		}
-		this.drag = { mode: "draw", x: p.x, y: p.y };
+		this.selected = -1;
+		this.drag = { mode: "draw", x: c.x, y: c.y };
+		this.render();
 	}
 
 	private onMove(e: PointerEvent): void {
@@ -671,19 +1343,63 @@ export class ImageEditorModal extends Modal {
 			this.dragCrop(e);
 			return;
 		}
-		if (!this.drag) return;
+		const d = this.drag;
+		if (!d) {
+			if (e.target === this.canvas) this.updateCursor(this.toImage(e, false));
+			return;
+		}
+		if (d.mode === "pan") {
+			this.view.x = d.vx + e.clientX - d.sx;
+			this.view.y = d.vy + e.clientY - d.sy;
+			this.fitted = false;
+			this.clampView();
+			this.render();
+			this.updateOverlays();
+			return;
+		}
+		if (d.mode === "move" || d.mode === "handle") {
+			const p = this.toImage(e, false);
+			const obj = d.mode === "move" ? this.moved(d.orig, p.x - d.x, p.y - d.y) : this.resized(d.orig, d.handle, p.x - d.x, p.y - d.y, e.shiftKey);
+			this.live = { index: this.selected, obj };
+			this.render();
+			return;
+		}
 		const p = this.toImage(e);
-		if (this.drag.mode === "draw" && this.draft) {
-			if (this.draft.kind === "arrow") this.draft = { ...this.draft, x2: p.x, y2: p.y };
-			else if (this.draft.kind !== "text") this.draft = { ...this.draft, w: p.x - this.drag.x, h: p.y - this.drag.y };
-		} else if (this.drag.mode === "move" && this.drag.orig) {
-			const dx = p.x - this.drag.x;
-			const dy = p.y - this.drag.y;
-			const o = this.drag.orig;
-			const moved: Obj =
-				o.kind === "arrow" ? { ...o, x1: o.x1 + dx, y1: o.y1 + dy, x2: o.x2 + dx, y2: o.y2 + dy } : { ...o, x: o.x + dx, y: o.y + dy };
-			// live preview of the move on the current state (committed on release)
-			this.state.objs = this.state.objs.map((x, i) => (i === this.selected ? moved : x));
+		const o = this.draft;
+		if (!o) return;
+		switch (o.kind) {
+			case "arrow": {
+				const q = e.shiftKey ? snapAngle(o.x1, o.y1, p.x, p.y) : p;
+				this.draft = { ...o, x2: q.x, y2: q.y };
+				break;
+			}
+			case "rect":
+			case "ellipse":
+			case "mosaic": {
+				let w = p.x - d.x;
+				let h = p.y - d.y;
+				if (e.shiftKey && o.kind !== "mosaic") {
+					const m = Math.max(Math.abs(w), Math.abs(h));
+					w = Math.sign(w || 1) * m;
+					h = Math.sign(h || 1) * m;
+				}
+				this.draft = { ...o, w, h };
+				break;
+			}
+			case "pen": {
+				if (e.shiftKey) {
+					// straight line from the starting point
+					this.draft = { ...o, pts: [o.pts[0], o.pts[1], p.x, p.y] };
+				} else {
+					const n = o.pts.length;
+					const min = 1.5 / this.view.scale;
+					if (Math.hypot(p.x - o.pts[n - 2], p.y - o.pts[n - 1]) >= min) this.draft = { ...o, pts: [...o.pts, p.x, p.y] };
+				}
+				break;
+			}
+			case "step":
+				this.draft = { ...o, x: p.x, y: p.y };
+				break;
 		}
 		this.render();
 	}
@@ -693,35 +1409,58 @@ export class ImageEditorModal extends Modal {
 			this.endCropDrag();
 			return;
 		}
-		const drag = this.drag;
+		const d = this.drag;
 		this.drag = null;
-		if (!drag) return;
-		const p = this.toImage(e);
-		if (drag.mode === "move" && drag.orig) {
-			const moved = this.state.objs[this.selected];
-			// restore the pre-move state, then push the move as its own undoable step
-			this.state.objs = this.state.objs.map((x, i) => (i === this.selected ? drag.orig! : x));
-			if (Math.hypot(p.x - drag.x, p.y - drag.y) > 0.5) {
-				this.push({ base: this.state.base, objs: this.state.objs.map((x, i) => (i === this.selected ? moved : x)) });
-			} else this.render();
+		if (!d) return;
+		if (d.mode === "pan") {
+			this.updateCursor();
 			return;
 		}
-		const d = this.draft;
+		if (d.mode === "move" || d.mode === "handle") {
+			const live = this.live;
+			this.live = null;
+			const p = this.toImage(e, false);
+			if (live && Math.hypot(p.x - d.x, p.y - d.y) * this.view.scale > 0.5) {
+				this.push({ base: this.state.base, objs: this.state.objs.map((x, i) => (i === live.index ? live.obj : x)) });
+			} else this.render();
+			this.updateCursor(p);
+			return;
+		}
+		const o = this.draft;
 		this.draft = null;
-		if (!d) return;
-		const big =
-			d.kind === "arrow" ? Math.hypot(d.x2 - d.x1, d.y2 - d.y1) > 4 : d.kind === "text" || (Math.abs(d.w) > 3 && Math.abs(d.h) > 3);
-		if (!big) {
+		if (!o) return;
+		const s = this.view.scale;
+		let keep: boolean;
+		switch (o.kind) {
+			case "arrow":
+				keep = Math.hypot(o.x2 - o.x1, o.y2 - o.y1) * s > 4;
+				break;
+			case "pen":
+				keep = true; // a click leaves a dot
+				break;
+			case "step":
+			case "text":
+				keep = true;
+				break;
+			default:
+				keep = Math.abs(o.w) * s > 3 && Math.abs(o.h) * s > 3;
+		}
+		if (!keep) {
 			this.render();
 			return;
 		}
-		const obj = d.kind === "rect" || d.kind === "mosaic" ? { ...d, ...normRect(d) } : d;
+		const obj = o.kind === "rect" || o.kind === "ellipse" || o.kind === "mosaic" ? { ...o, ...normRect(o) } : o;
 		this.push({ base: this.state.base, objs: [...this.state.objs, obj] });
+		// the new annotation stays selected, so it can be adjusted right away
+		this.selected = this.state.objs.length - 1;
+		this.refreshButtons();
+		if (this.tool === "step") this.setStatus(this.toolHint());
+		this.render();
 	}
 
 	private onDoubleClick(e: MouseEvent): void {
 		if (this.tool === "crop" || (e.target !== this.canvas && e.target !== this.stage)) return;
-		const p = this.toImage(e);
+		const p = this.toImage(e, false);
 		const i = this.hit(p.x, p.y);
 		const o = i >= 0 ? this.state.objs[i] : null;
 		if (o?.kind === "text") this.startText(o.x, o.y, i);
@@ -731,20 +1470,47 @@ export class ImageEditorModal extends Modal {
 
 	private startText(x: number, y: number, editIndex: number): void {
 		const existing = editIndex >= 0 ? this.state.objs[editIndex] : null;
-		const size = existing?.kind === "text" ? existing.size : Math.round(16 * this.unit());
-		const color = existing?.kind === "text" ? existing.color : this.color;
 		this.textAt = { x, y, editIndex };
 		this.textInput.value = existing?.kind === "text" ? existing.text : "";
-		this.textInput.setCssStyles({
-			left: `${this.canvas.offsetLeft + x * this.scale}px`,
-			top: `${this.canvas.offsetTop + y * this.scale}px`,
-			fontSize: `${Math.max(12, size * this.scale)}px`,
-			color,
-		});
 		this.textInput.removeClass("nis-hidden");
-		this.selected = -1;
+		this.selected = editIndex;
+		this.restyleTextInput();
+		this.refreshButtons();
 		this.render();
 		this.textInput.focus();
+	}
+
+	/** Place and size the text box like the text it will become (font, color, background, zoom). */
+	private restyleTextInput(): void {
+		const at = this.textAt;
+		if (!at || !this.textInput) return;
+		const existing = at.editIndex >= 0 ? this.state.objs[at.editIndex] : null;
+		const ex = existing?.kind === "text" ? existing : null;
+		const size = ex ? ex.size : this.textSize();
+		const color = ex ? ex.color : this.color;
+		const bg = ex ? ex.bg : this.textBg;
+		const s = this.view.scale;
+		const px = Math.max(12, size * s);
+		const ctx = ctx2d(this.canvas);
+		ctx.save();
+		ctx.font = this.textFont(px);
+		const lines = (this.textInput.value || this.textInput.placeholder).split("\n");
+		const w = Math.max(...lines.map((l) => ctx.measureText(l).width));
+		ctx.restore();
+		const pad = bg ? px * 0.35 : 4;
+		this.textInput.setCssStyles({
+			left: `${this.view.x + at.x * s - pad}px`,
+			top: `${this.view.y + at.y * s - pad}px`,
+			fontSize: `${px}px`,
+			fontFamily: ANNOTATION_FONT,
+			lineHeight: String(LINE_HEIGHT),
+			width: `${Math.ceil(w + 2 * pad + px)}px`,
+			height: `${Math.ceil(lines.length * px * LINE_HEIGHT + 2 * pad + 2)}px`,
+			padding: `${pad}px`,
+			color: bg ? inkOn(color) : color,
+			backgroundColor: bg ? color : "",
+		});
+		this.textInput.toggleClass("has-bg", bg);
 	}
 
 	private commitText(): void {
@@ -752,18 +1518,32 @@ export class ImageEditorModal extends Modal {
 		if (!at) return;
 		this.textAt = null;
 		this.textInput.addClass("nis-hidden");
-		const text = this.textInput.value.trim();
+		const text = this.textInput.value.replace(/\s+$/, "").replace(/^\n+/, "");
 		const objs = [...this.state.objs];
 		const old = at.editIndex >= 0 ? objs[at.editIndex] : null;
 		if (old?.kind === "text") {
-			if (text === old.text) return;
+			if (text === old.text) {
+				this.render();
+				return;
+			}
 			if (text) objs[at.editIndex] = { ...old, text };
-			else objs.splice(at.editIndex, 1);
+			else {
+				objs.splice(at.editIndex, 1);
+				this.selected = -1;
+			}
+			this.push({ base: this.state.base, objs });
 		} else {
-			if (!text) return;
-			objs.push({ kind: "text", x: at.x, y: at.y, text, color: this.color, size: Math.round(16 * this.unit()) });
+			if (!text.trim()) {
+				this.selected = -1;
+				this.render();
+				return;
+			}
+			objs.push({ kind: "text", x: at.x, y: at.y, text, color: this.color, size: this.textSize(), bg: this.textBg });
+			this.push({ base: this.state.base, objs });
+			this.selected = objs.length - 1;
 		}
-		this.push({ base: this.state.base, objs });
+		this.refreshButtons();
+		this.render();
 	}
 
 	private cancelText(): void {
@@ -779,22 +1559,29 @@ export class ImageEditorModal extends Modal {
 		const objs = this.state.objs.filter((_, i) => i !== this.selected);
 		this.selected = -1;
 		this.push({ base: this.state.base, objs });
+		this.refreshButtons();
+		this.setStatus(this.toolHint());
 	}
 
-	/** Change the selected annotation's color or size from the toolbar. */
-	private applyToSelection(change: { color?: string; size?: boolean }): void {
-		if (this.tool !== "select" || this.selected < 0) return;
-		const o = this.state.objs[this.selected];
-		const u = this.unit();
+	/** Change the selected annotation's color, size or text background from the toolbar. */
+	private applyToSelection(change: { color?: string; size?: boolean; bg?: boolean }): void {
+		const o = this.selectedObj();
+		if (!o || this.tool === "crop") return;
 		let next: Obj = o;
-		if (change.color && o.kind !== "mosaic") next = { ...o, color: change.color };
+		if (change.color && o.kind !== "mosaic") next = { ...next, color: change.color } as Obj;
 		if (change.size) {
-			if (o.kind === "arrow" || o.kind === "rect") next = { ...next, width: Math.round(3 * u) } as Obj;
-			else if (o.kind === "text") next = { ...next, size: Math.round(16 * u) } as Obj;
-			else if (o.kind === "mosaic") next = { ...o, cell: Math.max(4, Math.round(6 * u)) };
+			if (next.kind === "arrow" || next.kind === "rect" || next.kind === "ellipse") next = { ...next, width: this.strokeWidth() };
+			else if (next.kind === "pen") next = { ...next, width: next.highlight ? this.highlightWidth() : this.strokeWidth() };
+			else if (next.kind === "text") next = { ...next, size: this.textSize() };
+			else if (next.kind === "step") next = { ...next, size: this.stepSize() };
+			else if (next.kind === "mosaic") next = { ...next, cell: this.mosaicCell() };
 		}
+		if (change.bg !== undefined && next.kind === "text") next = { ...next, bg: change.bg };
 		if (next === o) return;
-		this.push({ base: this.state.base, objs: this.state.objs.map((x, i) => (i === this.selected ? next : x)) });
+		const index = this.selected;
+		this.push({ base: this.state.base, objs: this.state.objs.map((x, i) => (i === index ? next : x)) });
+		this.selected = index;
+		this.render();
 	}
 
 	// ── crop / rotate / flip (bake annotations into a new base) ───────
@@ -874,11 +1661,12 @@ export class ImageEditorModal extends Modal {
 		const r = this.cropRect;
 		this.cropBox.toggleClass("nis-hidden", !r);
 		if (!r) return;
+		const s = this.view.scale;
 		this.cropBox.setCssStyles({
-			left: `${this.canvas.offsetLeft + r.x * this.scale}px`,
-			top: `${this.canvas.offsetTop + r.y * this.scale}px`,
-			width: `${r.w * this.scale}px`,
-			height: `${r.h * this.scale}px`,
+			left: `${this.view.x + r.x * s}px`,
+			top: `${this.view.y + r.y * s}px`,
+			width: `${r.w * s}px`,
+			height: `${r.h * s}px`,
 		});
 		this.cropBox.toggleClass("is-locked", this.cropRatio !== null);
 		this.cropBox.toggleClass("is-full", this.isFullCrop());
@@ -907,10 +1695,11 @@ export class ImageEditorModal extends Modal {
 		const p = d.handle === "new" ? this.toImage(e) : this.toImage(e, false);
 		const dx = p.x - d.start.x;
 		const dy = p.y - d.start.y;
-		if (!d.moved && Math.hypot(dx, dy) * this.scale < 3) return;
+		const s = this.view.scale;
+		if (!d.moved && Math.hypot(dx, dy) * s < 3) return;
 		d.moved = true;
 		const o = d.orig;
-		const min = Math.min(W, H, Math.max(2, 24 / this.scale));
+		const min = Math.min(W, H, Math.max(2, 24 / s));
 		const corner = d.handle.length === 2;
 		// a fixed proportion, or Shift: corners keep the box's shape, a new box is square
 		let ratio = this.cropRatio;
@@ -957,8 +1746,9 @@ export class ImageEditorModal extends Modal {
 	private endCropDrag(): void {
 		const d = this.cropDrag;
 		this.cropDrag = null;
+		const s = this.view.scale;
 		// a click (or a tiny box) outside the box keeps the box as it was
-		if (d && d.handle === "new" && (!d.moved || !this.cropRect || this.cropRect.w * this.scale < 6 || this.cropRect.h * this.scale < 6)) {
+		if (d && d.handle === "new" && (!d.moved || !this.cropRect || this.cropRect.w * s < 6 || this.cropRect.h * s < 6)) {
 			this.cropRect = d.orig;
 		}
 		this.updateCrop();
@@ -1005,7 +1795,9 @@ export class ImageEditorModal extends Modal {
 		this.selected = -1;
 		this.push({ base: c, objs: [] });
 		this.setTool(this.prevTool);
-		this.fit();
+		this.fitView();
+		this.render();
+		this.updateOverlays();
 	}
 
 	/** Leave crop mode without changing the picture. */
@@ -1014,6 +1806,7 @@ export class ImageEditorModal extends Modal {
 	}
 
 	private rotate(dir: 1 | -1): void {
+		if (this.textAt) this.commitText();
 		const flat = this.flatten();
 		const c = newCanvas(flat.ownerDocument, flat.height, flat.width);
 		const ctx = ctx2d(c);
@@ -1023,10 +1816,13 @@ export class ImageEditorModal extends Modal {
 		this.selected = -1;
 		this.push({ base: c, objs: [] });
 		this.resetCropBox();
-		this.fit();
+		this.fitView();
+		this.render();
+		this.updateOverlays();
 	}
 
 	private flip(): void {
+		if (this.textAt) this.commitText();
 		const flat = this.flatten();
 		const c = newCanvas(flat.ownerDocument, flat.width, flat.height);
 		const ctx = ctx2d(c);
@@ -1038,7 +1834,19 @@ export class ImageEditorModal extends Modal {
 		this.resetCropBox();
 	}
 
-	// ── save ───────────────────────────────────────────────────────────
+	// ── copy & save ────────────────────────────────────────────────────
+
+	/** Copy the edited picture (full size) to the clipboard, e.g. to paste it into a chat. */
+	private async copyResult(): Promise<void> {
+		if (this.textAt) this.commitText();
+		try {
+			await copyCanvas(this.flatten());
+			this.setStatus(t("copied"));
+		} catch (err) {
+			console.error("Image Studio: copy failed", err);
+			this.setStatus(t("copyFailed"), true);
+		}
+	}
 
 	private async save(): Promise<void> {
 		if (this.busy) return;
@@ -1050,11 +1858,7 @@ export class ImageEditorModal extends Modal {
 		this.busy = true;
 		this.saveBtn.setAttr("disabled", "true");
 		try {
-			const flat = this.flatten();
-			const blob = await new Promise<Blob>((resolve, reject) =>
-				flat.toBlob((b) => (b ? resolve(b) : reject(new Error("Export failed"))), this.format.mime, 0.92),
-			);
-			const image: EditedImage = { data: await blob.arrayBuffer(), mime: blob.type || this.format.mime, ext: this.format.ext };
+			const image = await encodePicture(this.flatten(), this.exportOptions);
 			await this.onSave(image, (text) => this.setStatus(text));
 			this.close();
 		} catch (err) {

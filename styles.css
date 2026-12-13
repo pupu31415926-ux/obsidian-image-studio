@@ -620,32 +620,39 @@ body.nis-resizing * {
 	background-size: 16px 16px;
 	user-select: none;
 }
+/* the canvas fills the stage; the picture is drawn into it with the zoom and position */
 .nis-ed-canvas {
+	position: absolute;
+	inset: 0;
 	display: block;
 	cursor: crosshair;
 	touch-action: none;
-	/* checkerboard shows through transparent pixels */
-	background-color: #fff;
-	background-image: conic-gradient(#e3e3e3 25%, transparent 0 50%, #e3e3e3 0 75%, transparent 0);
-	background-size: 16px 16px;
-	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12), 0 10px 30px rgba(0, 0, 0, 0.18);
 }
-.nis-ed-canvas.is-select {
-	cursor: default;
-}
-.nis-ed-stage input.nis-ed-text:not(#nis) {
+/* the text being typed, styled like the text it becomes */
+.nis-ed-stage textarea.nis-ed-text:not(#nis) {
 	position: absolute;
-	min-width: 180px;
-	height: auto;
-	padding: 2px 6px;
-	margin: -3px 0 0 -7px;
+	box-sizing: border-box;
+	min-width: 60px;
+	min-height: 0;
+	margin: 0;
 	font-weight: 600;
-	line-height: 1.15;
-	background-color: var(--background-primary);
-	border: 1.5px solid var(--interactive-accent);
+	white-space: pre;
+	overflow: hidden;
+	resize: none;
+	background-color: color-mix(in srgb, var(--background-primary) 55%, transparent);
+	border: 1.5px dashed var(--interactive-accent);
 	border-radius: var(--radius-s);
-	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+	box-shadow: none;
+	outline: none;
 	z-index: 3;
+}
+.nis-ed-stage textarea.nis-ed-text.has-bg:not(#nis) {
+	border-style: solid;
+	border-color: var(--interactive-accent);
+}
+.nis-ed-stage textarea.nis-ed-text:not(#nis)::placeholder {
+	color: inherit;
+	opacity: 0.5;
 }
 
 /* crop box: an element over the canvas, so its handles can reach past the picture's edge */
@@ -762,6 +769,59 @@ body.nis-resizing * {
 	display: flex;
 	align-items: center;
 	gap: 12px;
+	flex-wrap: wrap;
+}
+.nis-ed-zoom {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border-radius: var(--radius-m);
+	background-color: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+}
+.nis-ed-footer button.nis-ed-btn:not(#nis) {
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	margin: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-s);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-muted);
+}
+.nis-ed-footer button.nis-ed-btn:not(#nis):hover {
+	background-color: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.nis-ed-footer button.nis-ed-btn:not(#nis) svg {
+	width: 16px;
+	height: 16px;
+}
+.nis-ed-footer button.nis-ed-zoom-label:not(#nis) {
+	min-width: 52px;
+	height: 28px;
+	padding: 0 6px;
+	margin: 0;
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+.nis-ed-footer button.nis-ed-zoom-label:not(#nis):hover {
+	background-color: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.nis-ed-footer button.nis-ed-copy:not(#nis) {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 }
 .nis-ed-status {
 	flex: 1;
@@ -782,4 +842,118 @@ body.nis-resizing * {
 .nis-ed-actions {
 	display: flex;
 	gap: 8px;
+}
+
+/* ── Image link check ─────────────────────────────────────────── */
+.modal.nis-check-modal {
+	width: min(680px, 92vw);
+}
+.nis-check-status {
+	margin-bottom: 10px;
+	color: var(--text-muted);
+}
+.nis-check-status.is-ok {
+	color: var(--text-success, var(--color-green));
+}
+.nis-check-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 55vh;
+	overflow-y: auto;
+}
+.nis-check-row {
+	padding: 10px 12px;
+	border-radius: var(--radius-m);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+}
+.nis-check-head {
+	display: flex;
+	gap: 10px;
+	align-items: baseline;
+}
+.nis-check-line {
+	flex: none;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+.nis-check-reason {
+	color: var(--text-error);
+	font-weight: var(--font-semibold, 600);
+}
+.nis-check-url {
+	margin: 4px 0 8px;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.nis-check-modal .modal-button-container {
+	margin-top: 14px;
+}
+.nis-check-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+/* ── Online picture that failed to load ───────────────────────── */
+img.nis-broken-img:not(#nis) {
+	display: none;
+}
+.nis-broken-box {
+	display: inline-flex;
+	flex-direction: column;
+	gap: 6px;
+	box-sizing: border-box;
+	max-width: min(100%, 520px);
+	margin: 4px 0;
+	padding: 10px 12px;
+	border-radius: var(--radius-m);
+	border: 1px dashed var(--background-modifier-border-hover, var(--background-modifier-border));
+	background-color: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	text-align: left;
+	vertical-align: middle;
+	white-space: normal;
+	cursor: default;
+	user-select: text;
+}
+.nis-broken-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: var(--font-semibold, 600);
+	color: var(--text-error);
+}
+.nis-broken-icon {
+	display: flex;
+}
+.nis-broken-icon svg {
+	width: 16px;
+	height: 16px;
+}
+.nis-broken-url {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.nis-broken-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.nis-broken-actions button:not(#nis) {
+	height: 26px;
+	padding: 0 10px;
+	font-size: var(--font-ui-smaller);
 }

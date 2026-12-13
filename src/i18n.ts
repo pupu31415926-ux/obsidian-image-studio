@@ -1,6 +1,8 @@
 import { getLanguage } from "obsidian";
 import { de } from "./locales/de";
 import { en, type Key } from "./locales/en";
+
+export type { Key };
 import { es } from "./locales/es";
 import { fr } from "./locales/fr";
 import { ja } from "./locales/ja";
@@ -63,7 +65,8 @@ export function t(key: Key): string {
 	return DICTS[currentLanguage()][key] ?? en[key];
 }
 
-/** Translated text with `{msg}` filled in. */
-export function tf(key: Key, msg: string): string {
-	return t(key).replace("{msg}", msg);
+/** Translated text with placeholders filled in: a string fills `{msg}`, an object fills `{name}`. */
+export function tf(key: Key, vars: string | Record<string, string | number>): string {
+	const map = typeof vars === "string" ? { msg: vars } : vars;
+	return t(key).replace(/\{(\w+)\}/g, (all, name: string) => (name in map ? String(map[name]) : all));
 }
