@@ -153,4 +153,8 @@ export const fr: Record<Key, string> = {
 	sMaxEdge: "Taille maximale des images modifiées",
 	sMaxEdgeDesc: "Les images plus grandes (côté le plus long) sont réduites à l’enregistrement, pour garder des envois légers vers votre hébergeur d’images.",
 	maxEdgeNone: "Conserver la taille",
+	mosaicRect: "Mosaïque rectangulaire",
+	mosaicBrush: "Mosaïque au pinceau",
+	hintMosaicRect: "Tracez un rectangle sur ce qu’il faut masquer. Appuyez encore sur M pour le pinceau.",
+	hintMosaicBrush: "Peignez sur ce qu’il faut masquer ; Maj pour une ligne droite. Les boutons d’épaisseur règlent le pinceau. Appuyez encore sur M pour les rectangles.",
 };

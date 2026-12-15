@@ -153,6 +153,10 @@ export const en = {
 	sMaxEdge: "Maximum size of edited images",
 	sMaxEdgeDesc: "Pictures larger than this (longest side) are scaled down when saved, so uploads to your image host stay small.",
 	maxEdgeNone: "Keep the size",
+	mosaicRect: "Rectangle mosaic",
+	mosaicBrush: "Brush mosaic",
+	hintMosaicRect: "Drag a rectangle over what to hide. Press M again for the brush.",
+	hintMosaicBrush: "Paint over what to hide; hold Shift for a straight line. The size buttons set the brush width. Press M again for rectangles.",
 };
 
 export type Key = keyof typeof en;

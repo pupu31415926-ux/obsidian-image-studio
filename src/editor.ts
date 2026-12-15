@@ -24,7 +24,12 @@ type Obj =
 	| { kind: "pen"; pts: number[]; color: string; width: number; highlight: boolean }
 	| { kind: "text"; x: number; y: number; text: string; color: string; size: number; bg: boolean }
 	| { kind: "step"; x: number; y: number; n: number; color: string; size: number }
-	| { kind: "mosaic"; x: number; y: number; w: number; h: number; cell: number };
+	| { kind: "mosaic"; x: number; y: number; w: number; h: number; cell: number }
+	/** mosaic painted with a brush along a freehand line */
+	| { kind: "mosaicPen"; pts: number[]; width: number; cell: number };
+
+type StrokeObj = Extract<Obj, { kind: "pen" | "mosaicPen" }>;
+const isStroke = (o: Obj): o is StrokeObj => o.kind === "pen" || o.kind === "mosaicPen";
 
 interface State {
 	base: HTMLCanvasElement;
@@ -78,6 +83,8 @@ export interface EditorPrefs {
 	color: string;
 	size: number;
 	textBg: boolean;
+	/** mosaic tool: drag a rectangle, or paint with a brush */
+	mosaicMode?: "rect" | "brush";
 }
 
 /** Icons drawn by the plugin (registered with addIcon on load), so they never depend on Obsidian's icon set. */
@@ -200,6 +207,12 @@ export class ImageEditorModal extends Modal {
 	private colorGroup!: HTMLDivElement;
 	private sizeGroup!: HTMLDivElement;
 	private textGroup!: HTMLDivElement;
+	private mosaicGroup!: HTMLDivElement;
+	private mosaicBtns = new Map<"rect" | "brush", HTMLButtonElement>();
+	private mosaicMode: "rect" | "brush" = "rect";
+	/** pointer position over the picture, for the brush-size preview */
+	private hoverPt: Pt | null = null;
+	private pixelCache = new WeakMap<HTMLCanvasElement, Map<number, HTMLCanvasElement>>();
 	private textBgBtn!: HTMLButtonElement;
 	private infoEl!: HTMLDivElement;
 	private zoomLabel!: HTMLButtonElement;
@@ -318,6 +331,19 @@ export class ImageEditorModal extends Modal {
 		return Math.max(4, Math.round(6 * this.unit()));
 	}
 
+	/** Width of the mosaic brush (thin / medium / thick). */
+	private mosaicBrushWidth(): number {
+		return Math.max(8, Math.round(16 * this.unit()));
+	}
+
+	private setMosaicMode(mode: "rect" | "brush"): void {
+		this.mosaicMode = mode;
+		if (this.tool !== "mosaic") this.setTool("mosaic");
+		this.setStatus(this.toolHint());
+		this.refreshButtons();
+		this.render();
+	}
+
 	private nextStep(): number {
 		let n = 0;
 		for (const o of this.state.objs) if (o.kind === "step") n = Math.max(n, o.n);
@@ -342,6 +368,7 @@ export class ImageEditorModal extends Modal {
 			if (COLORS.includes(this.prefs.color)) this.color = this.prefs.color;
 			if (this.prefs.size >= 0 && this.prefs.size < SIZE_LEVELS.length) this.sizeLevel = this.prefs.size;
 			this.textBg = !!this.prefs.textBg;
+			if (this.prefs.mosaicMode === "brush") this.mosaicMode = "brush";
 		}
 
 		const bar = contentEl.createDiv({ cls: "nis-ed-toolbar" });
@@ -406,6 +433,11 @@ export class ImageEditorModal extends Modal {
 		});
 
 		// text options: shown for the text tool or a selected text
+		// mosaic options: rectangle or brush
+		this.mosaicGroup = group("nis-ed-mosaicopts nis-hidden");
+		this.mosaicBtns.set("rect", button(this.mosaicGroup, ["square-dashed", "square"], t("mosaicRect"), () => this.setMosaicMode("rect")));
+		this.mosaicBtns.set("brush", button(this.mosaicGroup, ["brush", "paintbrush", "paintbrush-2"], t("mosaicBrush"), () => this.setMosaicMode("brush")));
+
 		this.textGroup = group("nis-ed-textopts nis-hidden");
 		this.textBgBtn = button(this.textGroup, ["nis-text-bg"], t("textBg"), () => {
 			this.textBg = !this.textBg;
@@ -485,6 +517,11 @@ export class ImageEditorModal extends Modal {
 		this.stage.addEventListener("pointermove", (e) => this.onMove(e));
 		this.stage.addEventListener("pointerup", (e) => this.onUp(e));
 		this.stage.addEventListener("pointercancel", (e) => this.onUp(e));
+		this.stage.addEventListener("pointerleave", () => {
+			if (!this.hoverPt) return;
+			this.hoverPt = null;
+			this.render();
+		});
 		this.stage.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
 		// middle button: pan (and no auto-scroll)
 		this.stage.addEventListener("auxclick", (e) => e.preventDefault());
@@ -541,7 +578,13 @@ export class ImageEditorModal extends Modal {
 	}
 
 	onClose(): void {
-		this.onPrefs({ tool: this.tool === "crop" ? this.prevTool : this.tool, color: this.color, size: this.sizeLevel, textBg: this.textBg });
+		this.onPrefs({
+			tool: this.tool === "crop" ? this.prevTool : this.tool,
+			color: this.color,
+			size: this.sizeLevel,
+			textBg: this.textBg,
+			mosaicMode: this.mosaicMode,
+		});
 		this.cleanup.forEach((f) => f());
 		this.cleanup = [];
 		this.resizeObs?.disconnect();
@@ -575,9 +618,13 @@ export class ImageEditorModal extends Modal {
 			h: "highlighter",
 			t: "text",
 			n: "step",
-			m: "mosaic",
 		};
 		for (const [k, tool] of Object.entries(toolKeys)) key([], k, () => this.setTool(tool));
+		// M: mosaic tool; pressed again, switch between rectangle and brush
+		key([], "m", () => {
+			if (this.tool === "mosaic") this.setMosaicMode(this.mosaicMode === "rect" ? "brush" : "rect");
+			else this.setTool("mosaic");
+		});
 		key([], "=", () => this.zoomBy(1.25));
 		key(["Shift"], "=", () => this.zoomBy(1.25));
 		key([], "+", () => this.zoomBy(1.25));
@@ -656,6 +703,8 @@ export class ImageEditorModal extends Modal {
 				return t("hintText");
 			case "step":
 				return tf("hintStep", { n: this.nextStep() });
+			case "mosaic":
+				return t(this.mosaicMode === "brush" ? "hintMosaicBrush" : "hintMosaicRect");
 			default:
 				return "";
 		}
@@ -689,7 +738,9 @@ export class ImageEditorModal extends Modal {
 		this.cropGroup?.toggleClass("nis-hidden", !cropping);
 		const sel = this.selectedObj();
 		// mosaic has no color
-		this.colorGroup?.toggleClass("is-inactive", this.tool === "mosaic" || sel?.kind === "mosaic");
+		this.colorGroup?.toggleClass("is-inactive", this.tool === "mosaic" || sel?.kind === "mosaic" || sel?.kind === "mosaicPen");
+		this.mosaicGroup?.toggleClass("nis-hidden", this.tool !== "mosaic");
+		for (const [mode, b] of this.mosaicBtns) b.toggleClass("is-active", mode === this.mosaicMode);
 		const textish = this.tool === "text" || sel?.kind === "text";
 		this.textGroup?.toggleClass("nis-hidden", cropping || !textish);
 		this.textBgBtn?.toggleClass("is-active", sel?.kind === "text" ? sel.bg : this.textBg);
@@ -853,6 +904,20 @@ export class ImageEditorModal extends Modal {
 
 		const sel = this.selected >= 0 ? (this.live?.index === this.selected ? this.live.obj : this.state.objs[this.selected]) : null;
 		if (sel && this.textAt?.editIndex !== this.selected) this.paintSelection(ctx, sel);
+		if (this.hoverPt && this.tool === "mosaic" && this.mosaicMode === "brush" && !this.spaceDown) {
+			// brush size preview
+			const r = (this.draft?.kind === "mosaicPen" ? this.draft.width : this.mosaicBrushWidth()) / 2;
+			ctx.save();
+			ctx.beginPath();
+			ctx.arc(this.hoverPt.x, this.hoverPt.y, r, 0, Math.PI * 2);
+			ctx.lineWidth = 3 / s;
+			ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+			ctx.stroke();
+			ctx.lineWidth = 1.5 / s;
+			ctx.strokeStyle = "#ffffff";
+			ctx.stroke();
+			ctx.restore();
+		}
 	}
 
 	/** Dashed outline and control points of the selected annotation (sizes in screen pixels). */
@@ -883,7 +948,10 @@ export class ImageEditorModal extends Modal {
 	/** Draw the picture with its annotations (also used for export at full size). */
 	private paint(ctx: CanvasRenderingContext2D, base: HTMLCanvasElement, objs: Obj[]): void {
 		ctx.drawImage(base, 0, 0);
-		for (const o of objs) if (o.kind === "mosaic") this.paintMosaic(ctx, base, o);
+		for (const o of objs) {
+			if (o.kind === "mosaic") this.paintMosaic(ctx, base, o);
+			else if (o.kind === "mosaicPen") this.paintMosaicPen(ctx, base, o);
+		}
 		for (const o of objs) {
 			switch (o.kind) {
 				case "arrow":
@@ -946,16 +1014,8 @@ export class ImageEditorModal extends Modal {
 		ctx.restore();
 	}
 
-	/** A smooth freehand line through the points (a highlighter is wide and see-through). */
-	private paintPen(ctx: CanvasRenderingContext2D, o: Extract<Obj, { kind: "pen" }>): void {
-		const p = o.pts;
-		if (p.length < 2) return;
-		ctx.save();
-		ctx.strokeStyle = o.color;
-		ctx.lineWidth = o.width;
-		ctx.lineCap = "round";
-		ctx.lineJoin = "round";
-		if (o.highlight) ctx.globalAlpha = 0.4;
+	/** A smooth path through freehand points. */
+	private tracePath(ctx: CanvasRenderingContext2D, p: number[]): void {
 		ctx.beginPath();
 		ctx.moveTo(p[0], p[1]);
 		if (p.length === 2) ctx.lineTo(p[0] + 0.01, p[1]);
@@ -968,8 +1028,72 @@ export class ImageEditorModal extends Modal {
 			}
 			ctx.lineTo(p[p.length - 2], p[p.length - 1]);
 		}
+	}
+
+	/** A smooth freehand line through the points (a highlighter is wide and see-through). */
+	private paintPen(ctx: CanvasRenderingContext2D, o: Extract<Obj, { kind: "pen" }>): void {
+		if (o.pts.length < 2) return;
+		ctx.save();
+		ctx.strokeStyle = o.color;
+		ctx.lineWidth = o.width;
+		ctx.lineCap = "round";
+		ctx.lineJoin = "round";
+		if (o.highlight) ctx.globalAlpha = 0.4;
+		this.tracePath(ctx, o.pts);
 		ctx.stroke();
 		ctx.restore();
+	}
+
+	/** The whole picture shrunk to one pixel per mosaic cell (kept for each picture and cell size). */
+	private pixelated(base: HTMLCanvasElement, cell: number): HTMLCanvasElement {
+		let byCell = this.pixelCache.get(base);
+		if (!byCell) {
+			byCell = new Map();
+			this.pixelCache.set(base, byCell);
+		}
+		let small = byCell.get(cell);
+		if (!small) {
+			small = newCanvas(base.ownerDocument, Math.ceil(base.width / cell), Math.ceil(base.height / cell));
+			const sctx = ctx2d(small);
+			sctx.imageSmoothingEnabled = true;
+			sctx.imageSmoothingQuality = "high";
+			sctx.drawImage(base, 0, 0, small.width * cell, small.height * cell, 0, 0, small.width, small.height);
+			byCell.set(cell, small);
+		}
+		return small;
+	}
+
+	/** Mosaic painted with a brush: the pixelated picture, shown only where the brush went. */
+	private paintMosaicPen(ctx: CanvasRenderingContext2D, base: HTMLCanvasElement, o: Extract<Obj, { kind: "mosaicPen" }>): void {
+		if (o.pts.length < 2) return;
+		const b = this.bounds(ctx, o);
+		const x = Math.max(0, Math.floor(b.x));
+		const y = Math.max(0, Math.floor(b.y));
+		const w = Math.min(base.width, Math.ceil(b.x + b.w)) - x;
+		const h = Math.min(base.height, Math.ceil(b.y + b.h)) - y;
+		if (w < 1 || h < 1) return;
+		const cached = this.mosaicCache.get(o);
+		let patch = cached?.base === base ? cached.small : null;
+		if (!patch) {
+			patch = newCanvas(base.ownerDocument, w, h);
+			const pctx = ctx2d(patch);
+			// the brush stroke is the mask…
+			pctx.translate(-x, -y);
+			pctx.strokeStyle = "#000";
+			pctx.lineWidth = o.width;
+			pctx.lineCap = "round";
+			pctx.lineJoin = "round";
+			this.tracePath(pctx, o.pts);
+			pctx.stroke();
+			// …filled with the pixelated picture (cells line up across strokes)
+			pctx.setTransform(1, 0, 0, 1, 0, 0);
+			pctx.globalCompositeOperation = "source-in";
+			pctx.imageSmoothingEnabled = false;
+			const small = this.pixelated(base, o.cell);
+			pctx.drawImage(small, 0, 0, small.width, small.height, -x, -y, small.width * o.cell, small.height * o.cell);
+			this.mosaicCache.set(o, { base, small: patch });
+		}
+		ctx.drawImage(patch, x, y);
 	}
 
 	private textFont(size: number): string {
@@ -1073,7 +1197,8 @@ export class ImageEditorModal extends Modal {
 				const r = normRect({ x: o.x1, y: o.y1, w: o.x2 - o.x1, h: o.y2 - o.y1 });
 				return { x: r.x - p, y: r.y - p, w: r.w + 2 * p, h: r.h + 2 * p };
 			}
-			case "pen": {
+			case "pen":
+			case "mosaicPen": {
 				let x0 = Infinity;
 				let y0 = Infinity;
 				let x1 = -Infinity;
@@ -1119,7 +1244,7 @@ export class ImageEditorModal extends Modal {
 			{ id: "se", x: R, y: B },
 			{ id: "sw", x: L, y: B },
 		];
-		if (o.kind === "pen") return corners;
+		if (isStroke(o)) return corners;
 		return [
 			...corners,
 			{ id: "n", x: (L + R) / 2, y: T },
@@ -1166,7 +1291,8 @@ export class ImageEditorModal extends Modal {
 				const k = clamp((o.size * 2 + dx + dy) / Math.max(1, o.size * 2), 0.1, 20);
 				return { ...o, size: clamp(Math.round(o.size * k), 4, 2000) };
 			}
-			case "pen": {
+			case "pen":
+			case "mosaicPen": {
 				const b = this.bounds(ctx, o);
 				const west = handle.includes("w");
 				const north = handle.includes("n");
@@ -1206,7 +1332,7 @@ export class ImageEditorModal extends Modal {
 
 	private moved(o: Obj, dx: number, dy: number): Obj {
 		if (o.kind === "arrow") return { ...o, x1: o.x1 + dx, y1: o.y1 + dy, x2: o.x2 + dx, y2: o.y2 + dy };
-		if (o.kind === "pen") return { ...o, pts: o.pts.map((v, i) => v + (i % 2 === 0 ? dx : dy)) };
+		if (isStroke(o)) return { ...o, pts: o.pts.map((v, i) => v + (i % 2 === 0 ? dx : dy)) };
 		return { ...o, x: o.x + dx, y: o.y + dy };
 	}
 
@@ -1229,7 +1355,7 @@ export class ImageEditorModal extends Modal {
 				if (distToSegment(x, y, o.x1, o.y1, o.x2, o.y2) <= Math.max(tol, o.width)) return i;
 				continue;
 			}
-			if (o.kind === "pen") {
+			if (isStroke(o)) {
 				const p = o.pts;
 				const reach = Math.max(tol, o.width / 2);
 				if (p.length === 2 && Math.hypot(x - p[0], y - p[1]) <= reach) return i;
@@ -1325,7 +1451,10 @@ export class ImageEditorModal extends Modal {
 				this.draft = { kind: "step", x: c.x, y: c.y, n: this.nextStep(), color, size: this.stepSize() };
 				break;
 			case "mosaic":
-				this.draft = { kind: "mosaic", x: c.x, y: c.y, w: 0, h: 0, cell: this.mosaicCell() };
+				this.draft =
+					this.mosaicMode === "brush"
+						? { kind: "mosaicPen", pts: [c.x, c.y], width: this.mosaicBrushWidth(), cell: this.mosaicCell() }
+						: { kind: "mosaic", x: c.x, y: c.y, w: 0, h: 0, cell: this.mosaicCell() };
 				break;
 			case "text":
 				e.preventDefault(); // keep the focus in the text box that opens now
@@ -1344,8 +1473,11 @@ export class ImageEditorModal extends Modal {
 			return;
 		}
 		const d = this.drag;
+		const brush = this.tool === "mosaic" && this.mosaicMode === "brush" && d?.mode !== "pan";
+		this.hoverPt = brush ? this.toImage(e, false) : null;
 		if (!d) {
 			if (e.target === this.canvas) this.updateCursor(this.toImage(e, false));
+			if (brush) this.render();
 			return;
 		}
 		if (d.mode === "pan") {
@@ -1386,7 +1518,8 @@ export class ImageEditorModal extends Modal {
 				this.draft = { ...o, w, h };
 				break;
 			}
-			case "pen": {
+			case "pen":
+			case "mosaicPen": {
 				if (e.shiftKey) {
 					// straight line from the starting point
 					this.draft = { ...o, pts: [o.pts[0], o.pts[1], p.x, p.y] };
@@ -1436,6 +1569,7 @@ export class ImageEditorModal extends Modal {
 				keep = Math.hypot(o.x2 - o.x1, o.y2 - o.y1) * s > 4;
 				break;
 			case "pen":
+			case "mosaicPen":
 				keep = true; // a click leaves a dot
 				break;
 			case "step":
@@ -1568,13 +1702,14 @@ export class ImageEditorModal extends Modal {
 		const o = this.selectedObj();
 		if (!o || this.tool === "crop") return;
 		let next: Obj = o;
-		if (change.color && o.kind !== "mosaic") next = { ...next, color: change.color } as Obj;
+		if (change.color && o.kind !== "mosaic" && o.kind !== "mosaicPen") next = { ...next, color: change.color } as Obj;
 		if (change.size) {
 			if (next.kind === "arrow" || next.kind === "rect" || next.kind === "ellipse") next = { ...next, width: this.strokeWidth() };
 			else if (next.kind === "pen") next = { ...next, width: next.highlight ? this.highlightWidth() : this.strokeWidth() };
 			else if (next.kind === "text") next = { ...next, size: this.textSize() };
 			else if (next.kind === "step") next = { ...next, size: this.stepSize() };
 			else if (next.kind === "mosaic") next = { ...next, cell: this.mosaicCell() };
+			else if (next.kind === "mosaicPen") next = { ...next, width: this.mosaicBrushWidth(), cell: this.mosaicCell() };
 		}
 		if (change.bg !== undefined && next.kind === "text") next = { ...next, bg: change.bg };
 		if (next === o) return;

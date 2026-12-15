@@ -153,4 +153,8 @@ export const ko: Record<Key, string> = {
 	sMaxEdge: "편집한 이미지의 최대 크기",
 	sMaxEdgeDesc: "긴 변이 이 값보다 큰 이미지는 저장할 때 축소되어 이미지 호스팅에 올리는 파일이 작아집니다.",
 	maxEdgeNone: "원래 크기 유지",
+	mosaicRect: "사각형 모자이크",
+	mosaicBrush: "브러시 모자이크",
+	hintMosaicRect: "가릴 영역을 드래그해 선택하세요. M을 한 번 더 누르면 브러시로 바뀝니다.",
+	hintMosaicBrush: "가릴 곳을 드래그해 칠하세요. Shift를 누르면 직선, 굵기 버튼으로 브러시 크기를 바꿉니다. M을 한 번 더 누르면 사각형으로 바뀝니다.",
 };

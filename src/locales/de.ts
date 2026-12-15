@@ -153,4 +153,8 @@ export const de: Record<Key, string> = {
 	sMaxEdge: "Maximale Größe bearbeiteter Bilder",
 	sMaxEdgeDesc: "Größere Bilder (längste Seite) werden beim Speichern verkleinert, damit Uploads zu deinem Bild-Host klein bleiben.",
 	maxEdgeNone: "Größe beibehalten",
+	mosaicRect: "Rechteck-Mosaik",
+	mosaicBrush: "Pinsel-Mosaik",
+	hintMosaicRect: "Ziehe ein Rechteck über das, was verborgen werden soll. Erneut M für den Pinsel.",
+	hintMosaicBrush: "Male über das, was verborgen werden soll; Umschalt für eine gerade Linie. Die Stärke-Schaltflächen ändern die Pinselgröße. Erneut M für Rechtecke.",
 };

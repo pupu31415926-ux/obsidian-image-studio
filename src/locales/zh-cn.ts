@@ -153,4 +153,8 @@ export const zhCN: Record<Key, string> = {
 	sMaxEdge: "编辑后图片的最大尺寸",
 	sMaxEdgeDesc: "最长边超过这个值的图片在保存时会等比缩小，让上传到图床的文件更小。",
 	maxEdgeNone: "保持原尺寸",
+	mosaicRect: "矩形马赛克",
+	mosaicBrush: "画笔马赛克",
+	hintMosaicRect: "拖动框选要打码的区域。再按 M 切换为画笔。",
+	hintMosaicBrush: "按住拖动涂抹要打码的地方，按住 Shift 画直线；粗细按钮调整笔刷大小。再按 M 切换为矩形。",
 };

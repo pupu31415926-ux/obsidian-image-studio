@@ -153,4 +153,8 @@ export const ja: Record<Key, string> = {
 	sMaxEdge: "編集した画像の最大サイズ",
 	sMaxEdgeDesc: "長辺がこの値を超える画像は保存時に縮小され、画像ホストへのアップロードが小さくなります。",
 	maxEdgeNone: "元のサイズのまま",
+	mosaicRect: "矩形モザイク",
+	mosaicBrush: "ブラシモザイク",
+	hintMosaicRect: "隠したい範囲をドラッグで囲みます。もう一度 M でブラシに切り替え。",
+	hintMosaicBrush: "隠したい所をドラッグで塗ります。Shift で直線、太さボタンでブラシの大きさを変えます。もう一度 M で矩形に切り替え。",
 };
