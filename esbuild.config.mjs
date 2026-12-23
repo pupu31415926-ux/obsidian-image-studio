@@ -9,6 +9,7 @@ const ctx = await esbuild.context({
 	external: ["obsidian", "electron", "@codemirror/*", "@lezer/*"],
 	format: "cjs",
 	target: "es2018",
+	charset: "utf8", // keep the translations readable: \uXXXX escapes made main.js a fifth larger
 	logLevel: "info",
 	sourcemap: prod ? false : "inline",
 	treeShaking: true,

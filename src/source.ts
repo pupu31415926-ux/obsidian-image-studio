@@ -1,26 +1,55 @@
+import type { EditorView } from "@codemirror/view";
 import { App, MarkdownPostProcessorContext, MarkdownView, TFile } from "obsidian";
 import { ImageLink, Meta, findImageLinks, keyOf, keysMatch, lineRangeToOffsets, serialize } from "./links";
 
-/** The bits of CodeMirror's EditorView we use (Obsidian exposes it as editor.cm). */
-interface CMView {
-	posAtDOM(node: Node, offset?: number): number;
-	state: { doc: object & { toString(): string } };
-}
-
+/** Chooses one image's link among all links of the note (`text` is only given for files). */
 type Pick = (links: ImageLink[], text: string) => ImageLink | undefined;
 
 interface Target {
 	kind: "editor" | "file";
 	view: MarkdownView | null;
 	file: TFile | null;
-	cm: CMView | null;
+	cm: EditorView | null;
 	pick: Pick;
 }
+
+/** Notes whose links are kept in memory (Reading view, embeds). */
+const FILE_CACHE_SIZE = 20;
 
 /** Elements stamped by our post-processor → their render context (reading mode / transclusions). */
 export const sectionContexts = new WeakMap<HTMLElement, MarkdownPostProcessorContext>();
 /** Image links inside a rendered section's own source lines (captured when the section is rendered). */
 export const sectionLinks = new WeakMap<HTMLElement, ImageLink[]>();
+
+let lastNote: { text: string; links: ImageLink[]; lines: number[] } | null = null;
+
+/**
+ * The image links on some lines of a note. A note is rendered section by section, each time with the
+ * whole text, so the links of the last text are kept: the note is read once, not once per section.
+ */
+export function linksInLines(text: string, lineStart: number, lineEnd: number): ImageLink[] {
+	if (lastNote?.text !== text) {
+		const links = findImageLinks(text);
+		const lines: number[] = [];
+		let line = 0;
+		let at = 0;
+		for (const l of links) {
+			for (let nl = text.indexOf("\n", at); nl >= 0 && nl < l.from; nl = text.indexOf("\n", at)) {
+				line++;
+				at = nl + 1;
+			}
+			lines.push(line);
+		}
+		lastNote = { text, links, lines };
+	}
+	const { links, lines } = lastNote;
+	return links.filter((_, i) => lines[i] >= lineStart && lines[i] <= lineEnd);
+}
+
+/** The CodeMirror editor behind a note's editor (Obsidian exposes it, undocumented, as `editor.cm`). */
+export function cmOf(view: MarkdownView): EditorView | null {
+	return (view.editor as unknown as { cm?: EditorView }).cm ?? null;
+}
 
 export function imageKey(img: HTMLImageElement): string {
 	const embed = img.closest(".internal-embed");
@@ -33,7 +62,7 @@ function sameKeyIndex(container: Element, img: HTMLImageElement, key: string): n
 	return Math.max(0, imgs.indexOf(img));
 }
 
-function safePos(cm: CMView, node: Node): number | null {
+function safePos(cm: EditorView, node: Node): number | null {
 	try {
 		return cm.posAtDOM(node);
 	} catch {
@@ -59,59 +88,80 @@ export class SourceResolver {
 		return null;
 	}
 
+	/** The Live Preview editor an image is shown in, or null (Reading view, embedded notes…). */
+	private liveEditor(img: HTMLImageElement): { view: MarkdownView; cm: EditorView } | null {
+		if (!img.closest(".cm-content") || img.closest(".markdown-embed")) return null;
+		const view = this.findView(img);
+		const cm = view?.getMode() === "source" ? cmOf(view) : null;
+		return view && cm ? { view, cm } : null;
+	}
+
 	/** Version token for an image's source; changes whenever its source text may have changed. */
 	versionOf(img: HTMLImageElement): object | string | null {
+		const live = this.liveEditor(img);
+		if (live) return live.cm.state.doc;
+		const path = this.sourcePathOf(img);
+		const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
+		return file instanceof TFile ? `${file.path}:${file.stat.mtime}` : null;
+	}
+
+	private linksOf(doc: object & { toString(): string }): ImageLink[] {
+		let links = this.docCache.get(doc);
+		if (!links) {
+			links = findImageLinks(doc.toString());
+			this.docCache.set(doc, links);
+		}
+		return links;
+	}
+
+	/** The link behind an image in a Live Preview editor, with its offsets in the document. */
+	linkInEditor(img: HTMLImageElement): ImageLink | null {
 		const t = this.resolve(img);
-		if (!t) return null;
-		if (t.kind === "editor" && t.cm) return t.cm.state.doc;
-		if (t.file) return `${t.file.path}:${t.file.stat.mtime}`;
-		return null;
+		return t?.cm ? t.pick(this.linksOf(t.cm.state.doc), "") ?? null : null;
 	}
 
 	private resolve(img: HTMLImageElement): Target | null {
 		const key = imageKey(img);
 		if (!key) return null;
-		const view = this.findView(img);
-		const transclusion = img.closest(".markdown-embed");
-		const stamp = img.closest<HTMLElement>("[data-nis-path]");
 
 		// Live Preview: edit through the editor so undo works.
-		if (view && view.getMode() === "source" && !transclusion && img.closest(".cm-content")) {
-			// Obsidian's Editor wraps a CodeMirror 6 EditorView, exposed (undocumented) as `editor.cm`.
-			const cm = (view.editor as unknown as { cm?: CMView }).cm;
-			if (cm) {
-				const embed = img.closest(".internal-embed") ?? img;
-				const block = img.closest(".cm-embed-block");
-				const pos = safePos(cm, embed) ?? 0;
-				const nearest: Pick = (links) => {
-					let best: ImageLink | undefined;
-					let bestD = Infinity;
-					for (const l of links) {
-						if (!keysMatch(keyOf(l.target), key)) continue;
-						const d = pos >= l.from && pos <= l.to ? 0 : Math.min(Math.abs(pos - l.from), Math.abs(pos - l.to));
-						if (d < bestD) {
-							bestD = d;
-							best = l;
-						}
-					}
-					return best;
-				};
-				let pick = nearest;
-				if (block) {
-					const start = safePos(cm, block);
-					const idx = sameKeyIndex(block, img, key);
-					if (start != null) {
-						pick = (links, text) => {
-							const c = links.filter((l) => keysMatch(keyOf(l.target), key) && l.from >= start - 1);
-							return c[idx] ?? nearest(links, text);
-						};
+		const live = this.liveEditor(img);
+		if (live) {
+			const { view, cm } = live;
+			const embed = img.closest(".internal-embed") ?? img;
+			const block = img.closest(".cm-embed-block");
+			const pos = safePos(cm, embed) ?? 0;
+			const nearest: Pick = (links) => {
+				let best: ImageLink | undefined;
+				let bestD = Infinity;
+				for (const l of links) {
+					if (!keysMatch(keyOf(l.target), key)) continue;
+					const d = pos >= l.from && pos <= l.to ? 0 : Math.min(Math.abs(pos - l.from), Math.abs(pos - l.to));
+					if (d < bestD) {
+						bestD = d;
+						best = l;
 					}
 				}
-				return { kind: "editor", view, file: view.file, cm, pick };
+				return best;
+			};
+			let pick = nearest;
+			if (block) {
+				const start = safePos(cm, block);
+				const idx = sameKeyIndex(block, img, key);
+				if (start != null) {
+					pick = (links, text) => {
+						const c = links.filter((l) => keysMatch(keyOf(l.target), key) && l.from >= start - 1);
+						return c[idx] ?? nearest(links, text);
+					};
+				}
 			}
+			return { kind: "editor", view, file: view.file, cm, pick };
 		}
 
 		// Reading view / transcluded notes: edit the file.
+		const view = this.findView(img);
+		const transclusion = img.closest(".markdown-embed");
+		const stamp = img.closest<HTMLElement>("[data-nis-path]");
 		const path = stamp?.dataset.nisPath ?? (transclusion ? null : view?.file?.path ?? null);
 		if (!path) return null;
 		const file = this.app.vault.getAbstractFileByPath(path);
@@ -156,9 +206,12 @@ export class SourceResolver {
 	private async fileLinks(file: TFile): Promise<{ text: string; links: ImageLink[] }> {
 		const hit = this.fileCache.get(file.path);
 		if (hit && hit.mtime === file.stat.mtime) return hit;
+		this.fileCache.delete(file.path);
 		const text = await this.app.vault.cachedRead(file);
 		const entry = { mtime: file.stat.mtime, text, links: findImageLinks(text) };
 		this.fileCache.set(file.path, entry);
+		// drop the oldest, so a long session doesn't keep every note it showed
+		if (this.fileCache.size > FILE_CACHE_SIZE) this.fileCache.delete(this.fileCache.keys().next().value as string);
 		return entry;
 	}
 
@@ -184,14 +237,7 @@ export class SourceResolver {
 		const t = this.resolve(img);
 		if (!t) return null;
 		if (t.kind === "editor" && t.cm) {
-			const doc = t.cm.state.doc as object;
-			let links = this.docCache.get(doc);
-			const text = t.cm.state.doc.toString();
-			if (!links) {
-				links = findImageLinks(text);
-				this.docCache.set(doc, links);
-			}
-			return t.pick(links, text) ?? null;
+			return t.pick(this.linksOf(t.cm.state.doc), "") ?? null;
 		}
 		if (t.file) {
 			const { text, links } = await this.fileLinks(t.file);

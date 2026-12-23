@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting, SettingDefinitionItem } from "obsidian";
+import { App, PluginSettingTab, Setting, type SettingDefinitionControl, type SettingDefinitionItem } from "obsidian";
 import type { OutputFormatSetting } from "./edit-image";
 import type { EditorPrefs } from "./editor";
 import { LANGUAGES, LanguageSetting, t } from "./i18n";
@@ -50,7 +50,91 @@ export const DEFAULT_SETTINGS: ImageStudioSettings = {
 	editorPrefs: null,
 };
 
+/** Saved settings, completed with the defaults; a value of the wrong type (a damaged data.json) is not used. */
+export function cleanSettings(saved: unknown): ImageStudioSettings {
+	const out = { ...DEFAULT_SETTINGS } as unknown as Record<string, unknown>;
+	for (const [key, value] of Object.entries((saved ?? {}) as Record<string, unknown>)) {
+		const standard = out[key];
+		if (key === "editorPrefs") out[key] = value && typeof value === "object" ? value : null;
+		else if (standard === undefined || typeof value === typeof standard) out[key] = value;
+	}
+	return out as unknown as ImageStudioSettings;
+}
+
 const MAX_EDGES = ["1280", "1600", "1920", "2048", "2560", "3840"];
+
+type Control = SettingDefinitionControl<keyof ImageStudioSettings>;
+
+/** The settings page, described once for both the declarative (1.13+) and the classic way of showing it. */
+function sections(): Array<{ heading?: string; items: Control[] }> {
+	const d = DEFAULT_SETTINGS;
+	const toggle = (key: keyof ImageStudioSettings, name: string, desc: string): Control => ({
+		name,
+		desc,
+		control: { type: "toggle", key, defaultValue: d[key] as boolean },
+	});
+	const slider = (key: keyof ImageStudioSettings, name: string, desc: string | undefined, min: number, max: number, step: number): Control => ({
+		name,
+		desc,
+		control: { type: "slider", key, min, max, step, defaultValue: d[key] as number },
+	});
+	const dropdown = (key: keyof ImageStudioSettings, name: string, desc: string, options: Record<string, string>, aliases?: string[]): Control => ({
+		name,
+		desc,
+		aliases,
+		control: { type: "dropdown", key, defaultValue: d[key] as string, options },
+	});
+	return [
+		{
+			items: [
+				dropdown("language", t("sLanguage"), t("sLanguageDesc"), languageOptions(), [
+					"language",
+					"语言",
+					"語言",
+					"言語",
+					"언어",
+					"idioma",
+					"langue",
+					"sprache",
+					"язык",
+				]),
+			],
+		},
+		{
+			heading: t("gControls"),
+			items: [
+				toggle("enableResize", t("sResize"), t("sResizeDesc")),
+				toggle("showToolbar", t("sToolbar"), t("sToolbarDesc")),
+				slider("snapStep", t("sSnap"), t("sSnapDesc"), 1, 50, 1),
+				slider("minWidth", t("sMin"), undefined, 16, 200, 4),
+				toggle("dblClickZoom", t("sDblClick"), t("sDblClickDesc")),
+			],
+		},
+		{
+			heading: t("gLayout"),
+			items: [
+				dropdown("defaultAlign", t("sDefaultAlign"), t("sDefaultAlignDesc"), { left: t("left"), center: t("center") }),
+				toggle("showCaptions", t("sCaptions"), t("sCaptionsDesc")),
+				slider("wrapGapX", t("sWrapGapX"), t("sWrapGapXDesc"), 0, 80, 2),
+				slider("wrapGapY", t("sWrapGapY"), t("sWrapGapYDesc"), 0, 60, 2),
+			],
+		},
+		{
+			heading: t("gEditor"),
+			items: [
+				toggle("showBroken", t("sBroken"), t("sBrokenDesc")),
+				{
+					name: t("sPicgo"),
+					desc: t("sPicgoDesc"),
+					control: { type: "text", key: "picgoServer", defaultValue: d.picgoServer, placeholder: d.picgoServer },
+				},
+				dropdown("outputFormat", t("sFormat"), t("sFormatDesc"), formatOptions()),
+				slider("outputQuality", t("sQuality"), t("sQualityDesc"), 50, 100, 1),
+				dropdown("maxEdge", t("sMaxEdge"), t("sMaxEdgeDesc"), maxEdgeOptions()),
+			],
+		},
+	];
+}
 
 export class ImageStudioSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: ImageStudioPlugin) {
@@ -59,188 +143,59 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 
 	// Obsidian 1.13+: declarative settings (rendered by Obsidian and searchable); display() is skipped.
 	getSettingDefinitions(): SettingDefinitionItem[] {
-		const d = DEFAULT_SETTINGS;
-		return [
-			{
-				name: t("sLanguage"),
-				desc: t("sLanguageDesc"),
-				aliases: ["language", "语言", "語言", "言語", "언어", "idioma", "langue", "sprache", "язык"],
-				control: { type: "dropdown", key: "language", defaultValue: d.language, options: languageOptions() },
-			},
-			{ name: t("sResize"), desc: t("sResizeDesc"), control: { type: "toggle", key: "enableResize", defaultValue: d.enableResize } },
-			{ name: t("sToolbar"), desc: t("sToolbarDesc"), control: { type: "toggle", key: "showToolbar", defaultValue: d.showToolbar } },
-			{
-				name: t("sSnap"),
-				desc: t("sSnapDesc"),
-				control: { type: "slider", key: "snapStep", min: 1, max: 50, step: 1, defaultValue: d.snapStep },
-			},
-			{ name: t("sMin"), control: { type: "slider", key: "minWidth", min: 16, max: 200, step: 4, defaultValue: d.minWidth } },
-			{
-				name: t("sDefaultAlign"),
-				desc: t("sDefaultAlignDesc"),
-				control: {
-					type: "dropdown",
-					key: "defaultAlign",
-					defaultValue: d.defaultAlign,
-					options: { left: t("left"), center: t("center") },
-				},
-			},
-			{
-				name: t("sWrapGapX"),
-				desc: t("sWrapGapXDesc"),
-				control: { type: "slider", key: "wrapGapX", min: 0, max: 80, step: 2, defaultValue: d.wrapGapX },
-			},
-			{
-				name: t("sWrapGapY"),
-				desc: t("sWrapGapYDesc"),
-				control: { type: "slider", key: "wrapGapY", min: 0, max: 60, step: 2, defaultValue: d.wrapGapY },
-			},
-			{ name: t("sCaptions"), desc: t("sCaptionsDesc"), control: { type: "toggle", key: "showCaptions", defaultValue: d.showCaptions } },
-			{ name: t("sDblClick"), desc: t("sDblClickDesc"), control: { type: "toggle", key: "dblClickZoom", defaultValue: d.dblClickZoom } },
-			{ name: t("sBroken"), desc: t("sBrokenDesc"), control: { type: "toggle", key: "showBroken", defaultValue: d.showBroken } },
-			{
-				name: t("sPicgo"),
-				desc: t("sPicgoDesc"),
-				control: { type: "text", key: "picgoServer", defaultValue: d.picgoServer, placeholder: d.picgoServer },
-			},
-			{
-				name: t("sFormat"),
-				desc: t("sFormatDesc"),
-				control: { type: "dropdown", key: "outputFormat", defaultValue: d.outputFormat, options: formatOptions() },
-			},
-			{
-				name: t("sQuality"),
-				desc: t("sQualityDesc"),
-				control: { type: "slider", key: "outputQuality", min: 50, max: 100, step: 1, defaultValue: d.outputQuality },
-			},
-			{
-				name: t("sMaxEdge"),
-				desc: t("sMaxEdgeDesc"),
-				control: { type: "dropdown", key: "maxEdge", defaultValue: d.maxEdge, options: maxEdgeOptions() },
-			},
-		];
+		return sections().flatMap(({ heading, items }): SettingDefinitionItem[] => (heading ? [{ type: "group", heading, items }] : items));
 	}
 
-	// Obsidian 1.13+: persist through the plugin so images are re-laid out at once.
+	/** Every change comes through here: store it through the plugin, so images are re-laid out at once. */
 	async setControlValue(key: string, value: unknown): Promise<void> {
-		(this.plugin.settings as unknown as Record<string, unknown>)[key] = value;
+		let v = value;
+		// an emptied address means the standard one
+		if (key === "picgoServer") v = (typeof value === "string" && value.trim()) || DEFAULT_SETTINGS.picgoServer;
+		(this.plugin.settings as unknown as Record<string, unknown>)[key] = v;
 		await this.plugin.saveSettings();
+		if (key !== "language") return;
+		// show the page in the new language
+		if (typeof this.update === "function") this.update();
+		else this.display();
 	}
 
-	// Obsidian < 1.13: the classic settings page (keep in sync with getSettingDefinitions).
+	// Obsidian < 1.13: the classic settings page, built from the same description.
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
-		const s = this.plugin.settings;
-		const save = async () => {
-			await this.plugin.saveSettings();
-		};
+		for (const { heading, items } of sections()) {
+			if (heading) new Setting(containerEl).setName(heading).setHeading();
+			for (const item of items) this.classic(new Setting(containerEl).setName(item.name), item);
+		}
+	}
 
-		new Setting(containerEl)
-			.setName(t("sLanguage"))
-			.setDesc(t("sLanguageDesc"))
-			.addDropdown((dd) => {
-				for (const [value, label] of Object.entries(languageOptions())) dd.addOption(value, label);
-				dd.setValue(s.language).onChange(async (v) => {
-					s.language = v as LanguageSetting;
-					await save();
-					this.display(); // re-render in the new language
+	private classic(setting: Setting, item: Control): void {
+		if (item.desc) setting.setDesc(item.desc);
+		const c = item.control;
+		const value = this.plugin.settings[c.key];
+		const change = (v: unknown) => void this.setControlValue(c.key, v);
+		switch (c.type) {
+			case "toggle":
+				setting.addToggle((tg) => tg.setValue(value as boolean).onChange(change));
+				break;
+			case "slider":
+				setting.addSlider((sl) => sl.setLimits(c.min, c.max, c.step).setValue(value as number).onChange(change));
+				break;
+			case "text":
+				setting.addText((tx) =>
+					tx
+						.setPlaceholder(c.placeholder ?? "")
+						.setValue(value as string)
+						.onChange(change),
+				);
+				break;
+			case "dropdown":
+				setting.addDropdown((dd) => {
+					for (const [v, label] of Object.entries(c.options)) dd.addOption(v, label);
+					dd.setValue(value as string).onChange(change);
 				});
-			});
-
-		new Setting(containerEl)
-			.setName(t("sResize"))
-			.setDesc(t("sResizeDesc"))
-			.addToggle((tg) => tg.setValue(s.enableResize).onChange(async (v) => ((s.enableResize = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sToolbar"))
-			.setDesc(t("sToolbarDesc"))
-			.addToggle((tg) => tg.setValue(s.showToolbar).onChange(async (v) => ((s.showToolbar = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sSnap"))
-			.setDesc(t("sSnapDesc"))
-			.addSlider((sl) =>
-				sl
-					.setLimits(1, 50, 1)
-					.setValue(s.snapStep)
-					.onChange(async (v) => ((s.snapStep = v), await save())),
-			);
-
-		new Setting(containerEl).setName(t("sMin")).addSlider((sl) =>
-			sl
-				.setLimits(16, 200, 4)
-				.setValue(s.minWidth)
-				.onChange(async (v) => ((s.minWidth = v), await save())),
-		);
-
-		new Setting(containerEl)
-			.setName(t("sDefaultAlign"))
-			.setDesc(t("sDefaultAlignDesc"))
-			.addDropdown((dd) =>
-				dd
-					.addOption("left", t("left"))
-					.addOption("center", t("center"))
-					.setValue(s.defaultAlign)
-					.onChange(async (v) => ((s.defaultAlign = v as "left" | "center"), await save())),
-			);
-
-		new Setting(containerEl)
-			.setName(t("sWrapGapX"))
-			.setDesc(t("sWrapGapXDesc"))
-			.addSlider((sl) => sl.setLimits(0, 80, 2).setValue(s.wrapGapX).onChange(async (v) => ((s.wrapGapX = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sWrapGapY"))
-			.setDesc(t("sWrapGapYDesc"))
-			.addSlider((sl) => sl.setLimits(0, 60, 2).setValue(s.wrapGapY).onChange(async (v) => ((s.wrapGapY = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sCaptions"))
-			.setDesc(t("sCaptionsDesc"))
-			.addToggle((tg) => tg.setValue(s.showCaptions).onChange(async (v) => ((s.showCaptions = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sDblClick"))
-			.setDesc(t("sDblClickDesc"))
-			.addToggle((tg) => tg.setValue(s.dblClickZoom).onChange(async (v) => ((s.dblClickZoom = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sBroken"))
-			.setDesc(t("sBrokenDesc"))
-			.addToggle((tg) => tg.setValue(s.showBroken).onChange(async (v) => ((s.showBroken = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sPicgo"))
-			.setDesc(t("sPicgoDesc"))
-			.addText((tx) =>
-				tx
-					.setPlaceholder(DEFAULT_SETTINGS.picgoServer)
-					.setValue(s.picgoServer)
-					.onChange(async (v) => ((s.picgoServer = v.trim() || DEFAULT_SETTINGS.picgoServer), await save())),
-			);
-
-		new Setting(containerEl)
-			.setName(t("sFormat"))
-			.setDesc(t("sFormatDesc"))
-			.addDropdown((dd) => {
-				for (const [value, label] of Object.entries(formatOptions())) dd.addOption(value, label);
-				dd.setValue(s.outputFormat).onChange(async (v) => ((s.outputFormat = v as OutputFormatSetting), await save()));
-			});
-
-		new Setting(containerEl)
-			.setName(t("sQuality"))
-			.setDesc(t("sQualityDesc"))
-			.addSlider((sl) => sl.setLimits(50, 100, 1).setValue(s.outputQuality).onChange(async (v) => ((s.outputQuality = v), await save())));
-
-		new Setting(containerEl)
-			.setName(t("sMaxEdge"))
-			.setDesc(t("sMaxEdgeDesc"))
-			.addDropdown((dd) => {
-				for (const [value, label] of Object.entries(maxEdgeOptions())) dd.addOption(value, label);
-				dd.setValue(String(s.maxEdge)).onChange(async (v) => ((s.maxEdge = v), await save()));
-			});
+				break;
+		}
 	}
 }
 

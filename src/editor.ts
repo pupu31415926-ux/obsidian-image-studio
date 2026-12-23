@@ -115,6 +115,8 @@ function setIconSafe(el: HTMLElement, names: string[]): void {
 const COLORS = ["#e03131", "#f08c00", "#fab005", "#2f9e44", "#1c7ed6", "#000000", "#ffffff"];
 const SIZE_LEVELS = [0.5, 1, 2];
 const HISTORY_LIMIT = 40;
+/** Undo steps after a crop / rotation each keep a full picture: at most this many pixels (4 bytes each) in total. */
+const HISTORY_PIXELS = 80_000_000;
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 8;
 /** Room kept around the picture when it is fitted to the window (for the crop handles). */
@@ -192,6 +194,8 @@ function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
 export class ImageEditorModal extends Modal {
 	private history: State[] = [];
 	private index = -1;
+	/** The picture as it was opened; undoing back to it leaves nothing to save. */
+	private original!: State;
 	private tool: Tool = "arrow";
 	private color = COLORS[0];
 	private sizeLevel = 1;
@@ -272,11 +276,17 @@ export class ImageEditorModal extends Modal {
 	private push(state: State): void {
 		this.history = this.history.slice(0, this.index + 1);
 		this.history.push(state);
-		if (this.history.length > HISTORY_LIMIT) this.history.shift();
+		this.trimHistory();
 		this.index = this.history.length - 1;
 		this.escArmed = false;
 		this.refreshButtons();
 		this.render();
+	}
+
+	/** Forget the oldest steps when there are too many, or when their pictures take too much memory. */
+	private trimHistory(): void {
+		const pixels = () => Array.from(new Set(this.history.map((h) => h.base))).reduce((sum, c) => sum + c.width * c.height, 0);
+		while (this.history.length > HISTORY_LIMIT || (this.history.length > 2 && pixels() > HISTORY_PIXELS)) this.history.shift();
 	}
 
 	private undo(): void {
@@ -302,7 +312,7 @@ export class ImageEditorModal extends Modal {
 	}
 
 	get dirty(): boolean {
-		return this.index > 0;
+		return this.state !== this.original;
 	}
 
 	/** Stroke width / text size / mosaic cell, relative to the picture so they look the same on any size. */
@@ -360,7 +370,8 @@ export class ImageEditorModal extends Modal {
 
 		const base = newCanvas(doc, this.source.width, this.source.height);
 		ctx2d(base).drawImage(this.source, 0, 0);
-		this.history = [{ base, objs: [] }];
+		this.original = { base, objs: [] };
+		this.history = [this.original];
 		this.index = 0;
 
 		this.accent = getComputedStyle(modalEl).getPropertyValue("--interactive-accent").trim() || this.accent;
@@ -510,7 +521,7 @@ export class ImageEditorModal extends Modal {
 		copy.addEventListener("click", () => void this.copyResult());
 		const cancel = actions.createEl("button", { text: t("cancel") });
 		cancel.addEventListener("click", () => this.requestClose());
-		this.saveBtn = actions.createEl("button", { cls: "mod-cta", text: t("editSave") });
+		this.saveBtn = actions.createEl("button", { cls: "mod-cta", text: t("editSave"), attr: { "aria-label": `${t("editSave")} (Ctrl/Cmd+S)` } });
 		this.saveBtn.addEventListener("click", () => void this.save());
 
 		this.stage.addEventListener("pointerdown", (e) => this.onDown(e));
@@ -588,6 +599,7 @@ export class ImageEditorModal extends Modal {
 		this.cleanup.forEach((f) => f());
 		this.cleanup = [];
 		this.resizeObs?.disconnect();
+		if (this.frame) (this.canvas.ownerDocument.defaultView ?? window).cancelAnimationFrame(this.frame);
 		this.contentEl.empty();
 	}
 
@@ -603,6 +615,22 @@ export class ImageEditorModal extends Modal {
 		key(["Mod", "Shift"], "z", () => this.redo());
 		key(["Mod"], "y", () => this.redo());
 		key(["Mod"], "c", () => void this.copyResult());
+		// also while typing a text: save() finishes it first
+		this.scope.register(["Mod"], "s", (e) => {
+			e.preventDefault();
+			void this.save();
+			return false;
+		});
+		const arrows: Array<[string, number, number]> = [
+			["ArrowLeft", -1, 0],
+			["ArrowRight", 1, 0],
+			["ArrowUp", 0, -1],
+			["ArrowDown", 0, 1],
+		];
+		for (const [k, dx, dy] of arrows) {
+			key([], k, () => this.nudge(dx, dy));
+			key(["Shift"], k, () => this.nudge(10 * dx, 10 * dy));
+		}
 		key([], "Delete", () => this.deleteSelected());
 		key([], "Backspace", () => this.deleteSelected());
 		key([], "Enter", () => {
@@ -655,8 +683,8 @@ export class ImageEditorModal extends Modal {
 
 	private requestClose(): void {
 		if (this.dirty && !this.escArmed) {
-			this.escArmed = true;
 			this.setStatus(t("discardHint"));
+			this.escArmed = true;
 			return;
 		}
 		this.close();
@@ -680,6 +708,7 @@ export class ImageEditorModal extends Modal {
 	}
 
 	private setStatus(text: string, isError = false): void {
+		this.escArmed = false; // the "press Esc again" hint is no longer shown
 		this.statusEl.setText(text);
 		this.statusEl.toggleClass("mod-error", isError);
 	}
@@ -762,7 +791,7 @@ export class ImageEditorModal extends Modal {
 		this.canvas.setCssStyles({ width: `${w}px`, height: `${h}px` });
 		if (this.fitted) this.fitView();
 		else this.clampView();
-		this.render();
+		this.draw(); // now: resizing has just cleared the canvas
 		this.updateOverlays();
 	}
 
@@ -871,7 +900,19 @@ export class ImageEditorModal extends Modal {
 		return objs;
 	}
 
+	private frame = 0;
+
+	/** Draw at the next frame. Several changes before that (fast pointer moves) are drawn once. */
 	private render(): void {
+		if (this.frame || !this.canvas) return;
+		const win = this.canvas.ownerDocument.defaultView ?? window;
+		this.frame = win.requestAnimationFrame(() => {
+			this.frame = 0;
+			this.draw();
+		});
+	}
+
+	private draw(): void {
 		if (!this.canvas) return;
 		const ctx = ctx2d(this.canvas);
 		const { scale: s, x, y } = this.view;
@@ -1066,6 +1107,25 @@ export class ImageEditorModal extends Modal {
 	/** Mosaic painted with a brush: the pixelated picture, shown only where the brush went. */
 	private paintMosaicPen(ctx: CanvasRenderingContext2D, base: HTMLCanvasElement, o: Extract<Obj, { kind: "mosaicPen" }>): void {
 		if (o.pts.length < 2) return;
+		if (o === this.draft) {
+			// while painting: stroke with the pixelated picture itself, no mask to rebuild for every move
+			const pattern = ctx.createPattern(this.pixelated(base, o.cell), "no-repeat");
+			if (!pattern) return;
+			pattern.setTransform(new DOMMatrix([o.cell, 0, 0, o.cell, 0, 0]));
+			ctx.save();
+			ctx.beginPath();
+			ctx.rect(0, 0, base.width, base.height);
+			ctx.clip();
+			ctx.imageSmoothingEnabled = false;
+			ctx.strokeStyle = pattern;
+			ctx.lineWidth = o.width;
+			ctx.lineCap = "round";
+			ctx.lineJoin = "round";
+			this.tracePath(ctx, o.pts);
+			ctx.stroke();
+			ctx.restore();
+			return;
+		}
 		const b = this.bounds(ctx, o);
 		const x = Math.max(0, Math.floor(b.x));
 		const y = Math.max(0, Math.floor(b.y));
@@ -1389,8 +1449,55 @@ export class ImageEditorModal extends Modal {
 		this.canvas.setCssStyles({ cursor });
 	}
 
+	/** Fingers on the picture, and the view when the second one touched it. */
+	private fingers = new Map<number, Pt>();
+	private pinch: { d: number; ix: number; iy: number; scale: number } | null = null;
+
+	/** Middle of the first two fingers (in the stage) and their distance. */
+	private spread(): Pt & { d: number } {
+		const [a, b] = Array.from(this.fingers.values());
+		const r = this.stage.getBoundingClientRect();
+		return { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+	}
+
+	/** A second finger: zoom and pan instead of what the first one had begun. */
+	private startPinch(): void {
+		if (this.cropDrag) {
+			this.cropRect = this.cropDrag.orig;
+			this.cropDrag = null;
+		}
+		if (this.textAt && !this.textInput.value) this.cancelText();
+		this.draft = null;
+		this.live = null;
+		this.drag = null;
+		const s = this.spread();
+		this.pinch = { d: s.d, ix: (s.x - this.view.x) / this.view.scale, iy: (s.y - this.view.y) / this.view.scale, scale: this.view.scale };
+		this.render();
+		this.updateOverlays();
+	}
+
+	private movePinch(p: NonNullable<ImageEditorModal["pinch"]>): void {
+		const s = this.spread();
+		const scale = clamp((p.scale * s.d) / p.d, MIN_ZOOM, MAX_ZOOM);
+		this.view = { scale, x: s.x - p.ix * scale, y: s.y - p.iy * scale };
+		this.fitted = false;
+		this.clampView();
+		this.render();
+		this.updateOverlays();
+	}
+
 	private onDown(e: PointerEvent): void {
 		if (this.busy) return;
+		if (e.pointerType === "touch") {
+			if (e.isPrimary) this.fingers.clear(); // the first finger: nothing else can still be down
+			this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+			if (this.fingers.size > 1) {
+				e.preventDefault();
+				this.stage.setPointerCapture(e.pointerId);
+				if (this.fingers.size === 2) this.startPinch();
+				return;
+			}
+		}
 		const target = e.target as HTMLElement;
 		if (target === this.textInput) return;
 		// pan: middle button, or hold Space
@@ -1468,6 +1575,11 @@ export class ImageEditorModal extends Modal {
 	}
 
 	private onMove(e: PointerEvent): void {
+		if (this.fingers.has(e.pointerId)) this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		if (this.pinch) {
+			if (this.fingers.size === 2) this.movePinch(this.pinch);
+			return;
+		}
 		if (this.cropDrag) {
 			this.dragCrop(e);
 			return;
@@ -1524,9 +1636,14 @@ export class ImageEditorModal extends Modal {
 					// straight line from the starting point
 					this.draft = { ...o, pts: [o.pts[0], o.pts[1], p.x, p.y] };
 				} else {
-					const n = o.pts.length;
+					// all positions since the last event (fast strokes stay round); the draft's list is its own
 					const min = 1.5 / this.view.scale;
-					if (Math.hypot(p.x - o.pts[n - 2], p.y - o.pts[n - 1]) >= min) this.draft = { ...o, pts: [...o.pts, p.x, p.y] };
+					const steps = e.getCoalescedEvents?.() ?? [];
+					for (const step of steps.length ? steps : [e]) {
+						const q = this.toImage(step);
+						const n = o.pts.length;
+						if (Math.hypot(q.x - o.pts[n - 2], q.y - o.pts[n - 1]) >= min) o.pts.push(q.x, q.y);
+					}
 				}
 				break;
 			}
@@ -1538,6 +1655,12 @@ export class ImageEditorModal extends Modal {
 	}
 
 	private onUp(e: PointerEvent): void {
+		this.fingers.delete(e.pointerId);
+		if (this.pinch) {
+			// the finger that stays down does nothing until it is lifted too
+			if (!this.fingers.size) this.pinch = null;
+			return;
+		}
 		if (this.cropDrag) {
 			this.endCropDrag();
 			return;
@@ -1695,6 +1818,25 @@ export class ImageEditorModal extends Modal {
 		this.push({ base: this.state.base, objs });
 		this.refreshButtons();
 		this.setStatus(this.toolHint());
+	}
+
+	/** The state made by the last arrow-key press, and when: a run of presses is one undo step. */
+	private nudged: { state: State; at: number } | null = null;
+
+	/** Move the selected annotation with the arrow keys, by (dx, dy) pixels as seen on screen. */
+	private nudge(dx: number, dy: number): void {
+		const o = this.selectedObj();
+		if (!o || this.tool === "crop" || this.drag) return;
+		const step = Math.max(1, Math.round(1 / this.view.scale));
+		const index = this.selected;
+		const next = this.moved(o, dx * step, dy * step);
+		const state: State = { base: this.state.base, objs: this.state.objs.map((x, i) => (i === index ? next : x)) };
+		const now = Date.now();
+		if (this.nudged?.state === this.state && now - this.nudged.at < 800) {
+			this.history[this.index] = state;
+			this.render();
+		} else this.push(state);
+		this.nudged = { state, at: now };
 	}
 
 	/** Change the selected annotation's color, size or text background from the toolbar. */

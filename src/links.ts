@@ -9,7 +9,8 @@
  * Segments after the target are read as  [align] | [caption...] | [width(xheight)]
  * – the last segment is the size if it is numeric (Obsidian's own syntax),
  * – the first segment is the alignment if it is left / center / right,
- * – anything in between is the caption.
+ * – anything in between is the caption (an empty segment beside it keeps a caption such as "left"
+ *   or "2024" from being read as one of the other two).
  * Inside Markdown tables the separator is escaped (`\|`) and that is preserved.
  */
 
@@ -30,7 +31,7 @@ export interface ImageLink extends Meta {
 	to: number;
 	/** File path / URL used to match the rendered <img>. */
 	target: string;
-	/** Inside a table: segments are separated by `\|`. */
+	/** Inside a table: segments are written with `\|` between them, or they would split the cell. */
 	escaped: boolean;
 	/** wiki: target incl. #subpath as written. */
 	linkpath: string;
@@ -75,16 +76,19 @@ export function keyOf(p: string): string {
 	} catch {
 		/* keep as is */
 	}
-	const seg = s.split(/[\\/]/).pop() ?? s;
+	const seg = s.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? s;
 	return seg.toLowerCase();
 }
+
+const SIZE_RE = /^(\d+)(?:\s*x\s*(\d+))?$/i;
+const isAlign = (s: string): boolean => (ALIGNS as readonly string[]).includes(s.trim().toLowerCase());
 
 export function parseSegments(segments: string[]): Meta {
 	const s = segments.map((x) => x.trim());
 	let width: number | null = null;
 	let height: number | null = null;
 	if (s.length) {
-		const m = /^(\d+)(?:\s*x\s*(\d+))?$/i.exec(s[s.length - 1]);
+		const m = SIZE_RE.exec(s[s.length - 1]);
 		if (m) {
 			width = parseInt(m[1], 10);
 			height = m[2] ? parseInt(m[2], 10) : null;
@@ -92,55 +96,128 @@ export function parseSegments(segments: string[]): Meta {
 		}
 	}
 	let align: Align | null = null;
-	if (s.length && (ALIGNS as readonly string[]).includes(s[0].toLowerCase())) {
+	if (s.length && isAlign(s[0])) {
 		align = s.shift()!.toLowerCase() as Align;
 	}
 	const caption = s.filter((x) => x !== "").join("|");
 	return { align, caption, width, height };
 }
 
-/** Ranges of fenced code blocks and inline code, where links don't render. */
-function codeRanges(text: string): Array<[number, number]> {
-	const ranges: Array<[number, number]> = [];
-	const fence = /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|(?![\s\S]))/gm;
+type Range = [from: number, to: number];
+
+const QUOTE_RE = /^(?:[ \t]{0,3}>[ \t]?)+/;
+const FENCE_RE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}(?=[^`]*$)|~{3,})/;
+const DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+
+function cellCount(row: string): number {
+	return row.replace(/\\\|/g, "").trim().replace(/^\||\|$/g, "").split("|").length;
+}
+
+/**
+ * One pass over the lines of a note: fenced code blocks (links in them don't render) and tables
+ * (a `|` in a link must be written `\|` there, or it would split the cell). Both also inside quotes
+ * and callouts.
+ */
+function blockRanges(text: string): { code: Range[]; tables: Range[] } {
+	const code: Range[] = [];
+	const tables: Range[] = [];
+	let fence = null as { mark: string; from: number; quoted: boolean } | null;
+	let prev = null as { line: string; from: number; quoted: boolean } | null;
+	let tableFrom = -1;
+	for (let from = 0; from <= text.length; ) {
+		const nl = text.indexOf("\n", from);
+		const end = nl < 0 ? text.length : nl;
+		const raw = text.slice(from, end);
+		const quote = raw.includes(">") ? QUOTE_RE.exec(raw) : null;
+		const quoted = !!quote;
+		const line = quote ? raw.slice(quote[0].length) : raw;
+		if (fence && fence.quoted && !quoted) {
+			// the quote ended, and the code block with it
+			code.push([fence.from, from]);
+			fence = null;
+		}
+		if (fence) {
+			const body = (fence.quoted ? line : raw).trim();
+			if (body.length >= fence.mark.length && body === fence.mark[0].repeat(body.length)) {
+				code.push([fence.from, end]);
+				fence = null;
+			}
+			prev = null;
+		} else {
+			const open = line.includes("```") || line.includes("~~~") ? FENCE_RE.exec(line) : null;
+			if (tableFrom >= 0 && (open || !line.trim())) {
+				tables.push([tableFrom, from]);
+				tableFrom = -1;
+			}
+			if (open) fence = { mark: open[1], from, quoted };
+			else if (
+				tableFrom < 0 &&
+				prev &&
+				prev.quoted === quoted &&
+				line.includes("|") &&
+				prev.line.includes("|") &&
+				DELIMITER_RE.test(line) &&
+				cellCount(line) === cellCount(prev.line)
+			) {
+				tableFrom = prev.from;
+			}
+			prev = open ? null : { line, from, quoted };
+		}
+		from = end + 1;
+	}
+	if (fence) code.push([fence.from, text.length]);
+	if (tableFrom >= 0) tables.push([tableFrom, text.length]);
+	return { code, tables };
+}
+
+/** Is this offset inside `inline code` on its line? */
+function inInlineCode(text: string, at: number): boolean {
+	const start = text.lastIndexOf("\n", at - 1) + 1;
+	const nl = text.indexOf("\n", at);
+	const line = text.slice(start, nl < 0 ? text.length : nl);
+	if (!line.includes("`")) return false;
+	const span = /(`+)(?!`)(?:.*?[^`])\1(?!`)/g;
 	let m: RegExpExecArray | null;
-	while ((m = fence.exec(text))) {
-		ranges.push([m.index, m.index + m[0].length]);
-		if (m[0].length === 0) fence.lastIndex++;
+	while ((m = span.exec(line))) {
+		if (at >= start + m.index && at < start + m.index + m[0].length) return true;
 	}
-	const inline = /`[^`\n]+`/g;
-	while ((m = inline.exec(text))) {
-		const a = m.index;
-		if (!ranges.some(([x, y]) => a >= x && a < y)) ranges.push([a, a + m[0].length]);
-	}
-	return ranges;
+	return false;
 }
 
 const WIKI_RE = /!\[\[([^[\]\n]+?)\]\]/g;
-const MD_RE = /!\[((?:\\.|[^\]\\\n])*)\]\(\s*(<[^>\n]*>|[^\s)]+)((?:\s+(?:"[^"\n]*"|'[^'\n]*'))?)\s*\)/g;
+/** The alt text may hold balanced [brackets], the address balanced (parentheses), as in `photo (1).png`. */
+const MD_RE =
+	/!\[((?:\\.|\[[^[\]\n]*\]|[^\]\\\n])*)\]\(\s*(<[^>\n]*>|(?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\]|\([^\s()]*\))*\))+)((?:\s+(?:"[^"\n]*"|'[^'\n]*'))?)\s*\)/g;
+
+/** The address of a Markdown link as it is meant: without <…> and backslash escapes. */
+function plainUrl(url: string): string {
+	return url.startsWith("<") ? url.replace(/^<|>$/g, "") : url.replace(/\\([()\\])/g, "$1");
+}
+
+/** The path or URL an image link is written with (no <…>, no #subpath). */
+export function writtenTarget(link: ImageLink): string {
+	return link.kind === "wiki" ? link.linkpath.split("#")[0].trim() : plainUrl(link.url);
+}
 
 export function findImageLinks(text: string): ImageLink[] {
-	const out: ImageLink[] = [];
-	const code = codeRanges(text);
-	const inCode = (i: number) => code.some(([a, b]) => i >= a && i < b);
+	const found: ImageLink[] = [];
+	if (!text.includes("![")) return found;
 	let m: RegExpExecArray | null;
 
 	WIKI_RE.lastIndex = 0;
 	while ((m = WIKI_RE.exec(text))) {
-		if (inCode(m.index)) continue;
 		const inner = m[1];
-		const escaped = inner.includes("\\|");
-		const parts = inner.split(escaped ? "\\|" : "|");
+		const parts = inner.split(/\\?\|/);
 		const linkpath = parts[0];
 		const target = linkpath.split("#")[0].trim();
 		if (!isImagePath(target) && !hasNoExtension(target)) continue;
-		out.push({
+		found.push({
 			kind: "wiki",
 			raw: m[0],
 			from: m.index,
 			to: m.index + m[0].length,
 			target,
-			escaped,
+			escaped: inner.includes("\\|"),
 			linkpath,
 			url: "",
 			title: "",
@@ -150,28 +227,37 @@ export function findImageLinks(text: string): ImageLink[] {
 
 	MD_RE.lastIndex = 0;
 	while ((m = MD_RE.exec(text))) {
-		if (inCode(m.index)) continue;
 		const alt = m[1];
 		const url = m[2];
-		const clean = url.startsWith("<") ? url.slice(1, -1) : url;
+		const clean = plainUrl(url);
 		if (!isImagePath(clean) && !hasNoExtension(clean) && !/^(https?:|data:image\/)/i.test(clean)) continue;
-		const escaped = alt.includes("\\|");
-		const segs = alt ? alt.split(escaped ? "\\|" : "|") : [];
-		out.push({
+		found.push({
 			kind: "md",
 			raw: m[0],
 			from: m.index,
 			to: m.index + m[0].length,
 			target: clean,
-			escaped,
+			escaped: alt.includes("\\|"),
 			linkpath: "",
 			url,
 			title: m[3] ?? "",
-			...parseSegments(segs),
+			...parseSegments(alt ? alt.split(/\\?\|/) : []),
 		});
 	}
+	if (!found.length) return found;
 
-	return out.sort((a, b) => a.from - b.from);
+	found.sort((a, b) => a.from - b.from);
+	const { code, tables } = blockRanges(text);
+	let c = 0;
+	let b = 0;
+	return found.filter((link) => {
+		while (c < code.length && code[c][1] <= link.from) c++;
+		if (c < code.length && link.from >= code[c][0]) return false;
+		if (inInlineCode(text, link.from)) return false;
+		while (b < tables.length && tables[b][1] <= link.from) b++;
+		if (b < tables.length && link.from >= tables[b][0]) link.escaped = true;
+		return true;
+	});
 }
 
 /**
@@ -194,7 +280,20 @@ export function cleanCaption(caption: string): string {
 		.replace(/[\r\n]+/g, " ")
 		.replace(/\[\[|\]\]/g, "")
 		.replace(/[[\]]/g, "")
+		// a backslash at the end would escape what follows it
+		.replace(/[\s\\]+$/, "")
 		.trim();
+}
+
+/** Can this address stand in `![](…)` without <…>? Not with spaces or unbalanced parentheses. */
+function isPlainUrl(url: string): boolean {
+	let depth = 0;
+	for (const ch of url) {
+		if (/\s/.test(ch)) return false;
+		if (ch === "(") depth++;
+		else if (ch === ")" && --depth < 0) return false;
+	}
+	return depth === 0;
 }
 
 /**
@@ -205,8 +304,16 @@ export function serialize(link: ImageLink, meta: Meta, newTarget?: string): stri
 	const sep = link.escaped ? "\\|" : "|";
 	const segs: string[] = [];
 	if (meta.align) segs.push(meta.align);
-	const cap = cleanCaption(meta.caption).replace(/\\?\|/g, sep);
-	if (cap) segs.push(cap);
+	// an unchanged caption is written back exactly as it was
+	const caption = meta.caption === link.caption ? meta.caption : cleanCaption(meta.caption);
+	const words = caption.split(/\\?\|/);
+	if (words.join("")) {
+		// A caption such as "left" or "2024" would be read back as the alignment or the width.
+		// An empty segment before or after it keeps it a caption.
+		if (!meta.align && isAlign(words[0])) segs.push("");
+		segs.push(...words);
+		if (meta.width == null && SIZE_RE.test(words[words.length - 1].trim())) segs.push("");
+	}
 	if (meta.width != null) {
 		segs.push(meta.height != null ? `${meta.width}x${meta.height}` : `${meta.width}`);
 	}
@@ -215,7 +322,7 @@ export function serialize(link: ImageLink, meta: Meta, newTarget?: string): stri
 		return `![[${linkpath}${segs.length ? sep + segs.join(sep) : ""}]]`;
 	}
 	let url = link.url;
-	if (newTarget !== undefined) url = link.url.startsWith("<") || /\s/.test(newTarget) ? `<${newTarget}>` : newTarget;
+	if (newTarget !== undefined) url = link.url.startsWith("<") || !isPlainUrl(newTarget) ? `<${newTarget}>` : newTarget;
 	return `![${segs.join(sep)}](${url}${link.title})`;
 }
 

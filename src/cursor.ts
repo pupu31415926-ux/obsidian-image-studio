@@ -1,17 +1,19 @@
 import { Editor, MarkdownFileInfo, MarkdownView, Notice, TFile } from "obsidian";
-import { downloadUrl, isRemote, vaultFileOf } from "./edit-image";
+import { downloadUrl, isPicture, isRemote, vaultFileOf } from "./edit-image";
 import { t, type Key } from "./i18n";
 import { Align, ImageLink, Meta, findImageLinks, isMeaningfulCaption, serialize } from "./links";
 import type ImageStudioPlugin from "./main";
 
 /** The image link at (or, on a line with one image, next to) the cursor, with offsets in the note. */
-export function linkAtCursor(editor: Editor): ImageLink | null {
+export function linkAtCursor(plugin: ImageStudioPlugin, editor: Editor, sourcePath: string): ImageLink | null {
 	const cursor = editor.getCursor();
+	// asked for by every command each time the command palette opens: most lines have no image at all
+	if (!editor.getLine(cursor.line).includes("![")) return null;
 	const text = editor.getValue();
 	const at = editor.posToOffset(cursor);
 	const lineStart = editor.posToOffset({ line: cursor.line, ch: 0 });
 	const lineEnd = lineStart + editor.getLine(cursor.line).length;
-	const onLine = findImageLinks(text).filter((l) => l.from <= lineEnd && l.to >= lineStart);
+	const onLine = findImageLinks(text).filter((l) => l.from <= lineEnd && l.to >= lineStart && isPicture(plugin, l, sourcePath));
 	if (!onLine.length) return null;
 	const inside = onLine.find((l) => at >= l.from && at <= l.to);
 	if (inside) return inside;
@@ -23,21 +25,23 @@ export function linkAtCursor(editor: Editor): ImageLink | null {
 	});
 }
 
+/** Where a link found earlier is now: the same link text, nearest to where it was. -1 if it is gone. */
+function findAgain(text: string, link: ImageLink): number {
+	let best = -1;
+	for (let i = text.indexOf(link.raw); i >= 0; i = text.indexOf(link.raw, i + 1)) {
+		if (best < 0 || Math.abs(i - link.from) < Math.abs(best - link.from)) best = i;
+	}
+	return best;
+}
+
 /**
  * Replace a link that was found earlier. The note may have changed meanwhile, so look for the same
- * link text again, nearest to where it was. Falls back to the file when the editor is gone.
+ * link text again. Falls back to the file when the editor is gone.
  */
 export async function replaceLink(plugin: ImageStudioPlugin, editor: Editor | null, file: TFile | null, link: ImageLink, next: string): Promise<void> {
-	const nearest = (text: string): number => {
-		let best = -1;
-		for (let i = text.indexOf(link.raw); i >= 0; i = text.indexOf(link.raw, i + 1)) {
-			if (best < 0 || Math.abs(i - link.from) < Math.abs(best - link.from)) best = i;
-		}
-		return best;
-	};
 	if (editor) {
 		try {
-			const at = nearest(editor.getValue());
+			const at = findAgain(editor.getValue(), link);
 			if (at >= 0) {
 				editor.replaceRange(next, editor.offsetToPos(at), editor.offsetToPos(at + link.raw.length));
 				return;
@@ -49,7 +53,7 @@ export async function replaceLink(plugin: ImageStudioPlugin, editor: Editor | nu
 	let done = false;
 	if (file) {
 		await plugin.app.vault.process(file, (data) => {
-			const at = nearest(data);
+			const at = findAgain(data, link);
 			if (at < 0) return data;
 			done = true;
 			return data.slice(0, at) + next + data.slice(at + link.raw.length);
@@ -96,7 +100,7 @@ export function registerCursorCommands(plugin: ImageStudioPlugin): void {
 			id,
 			name: t(name),
 			editorCheckCallback: (checking, editor, ctx) => {
-				const link = linkAtCursor(editor);
+				const link = linkAtCursor(plugin, editor, ctx.file?.path ?? "");
 				if (!link) return false;
 				if (!checking) void run(editor, ctx, link);
 				return true;

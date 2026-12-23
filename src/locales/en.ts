@@ -13,7 +13,6 @@ export const en = {
 	copyImage: "Copy image",
 	copyLink: "Copy embed",
 	openTab: "Open in new tab",
-	openOriginal: "Open in browser",
 	captionTitle: "Image caption",
 	captionPlaceholder: "Write a caption…",
 	save: "Save",
@@ -43,6 +42,9 @@ export const en = {
 	apply: "Apply",
 	debugCopied: "Image Studio: debug info copied — paste it to the developer",
 	// settings
+	gControls: "Resizing and toolbar",
+	gLayout: "Layout and captions",
+	gEditor: "Online images and image editor",
 	sResize: "Resize handles",
 	sResizeDesc: "Show Notion-style drag handles on the left and right edges of images.",
 	sToolbar: "Hover toolbar",

@@ -1,12 +1,16 @@
-import { App, MarkdownView, Modal, Notice, Platform, Plugin, TFile, addIcon, apiVersion } from "obsidian";
-import { registerCursorCommands } from "./cursor";
+import { EditorView } from "@codemirror/view";
+import { App, Component, MarkdownView, Modal, Notice, Platform, Plugin, TFile, addIcon, apiVersion } from "obsidian";
+import { BrokenImages, hasFailed } from "./broken";
+import { registerCursorCommands, replaceLink } from "./cursor";
 import {
 	type EditedImage,
 	type ExportOptions,
+	type LoadedPicture,
 	copyCanvas,
 	downloadUrl,
 	editedName,
 	fetchPicture,
+	isPicture,
 	isRemote,
 	loadPicture,
 	outputFormat,
@@ -16,12 +20,12 @@ import {
 } from "./edit-image";
 import { EDITOR_ICONS, ImageEditorModal } from "./editor";
 import { setLanguage, t } from "./i18n";
-import { BrokenImages, LinkCheckModal } from "./link-check";
-import { Lightbox } from "./lightbox";
+import { LinkCheckModal, editorOf } from "./link-check";
+import { Lightbox, type ViewerPicture } from "./lightbox";
 import { ALIGNS, Align, ImageLink, Meta, findImageLinks, isMeaningfulCaption, keyOf, parseSegments, serialize } from "./links";
 import { ImageOverlay, WRAP_ICONS } from "./overlay";
-import { DEFAULT_SETTINGS, ImageStudioSettingTab, ImageStudioSettings } from "./settings";
-import { SourceResolver, sectionContexts, sectionLinks } from "./source";
+import { ImageStudioSettingTab, ImageStudioSettings, cleanSettings } from "./settings";
+import { SourceResolver, linksInLines, sectionContexts, sectionLinks } from "./source";
 
 const IMG_SELECTOR = ".cm-content img, .markdown-rendered img, .markdown-preview-view img";
 const EXCLUDE =
@@ -65,6 +69,20 @@ export function imageAt(el: EventTarget | null): HTMLImageElement | null {
 }
 
 /**
+ * Can these page changes concern pictures? The page changes all the time (typing, hovering, menus,
+ * the image editor); everything outside notes, and restyling of anything but images, is ignored.
+ */
+function touchesImages(records: MutationRecord[]): boolean {
+	return records.some((r) => {
+		const el = r.target as HTMLElement;
+		if (r.type === "attributes") return el.tagName === "IMG" || el.classList.contains("internal-embed") || el.classList.contains("image-embed");
+		if (el.closest(".nis-ui")) return false;
+		if (el.closest(".cm-content, .markdown-rendered, .markdown-preview-view")) return true;
+		return Array.from(r.addedNodes).some((n) => n.nodeType === 1 && !!(n as HTMLElement).querySelector("img"));
+	});
+}
+
+/**
  * How an image sits in its line:
  *  - block:  alone on its (visual) line → can be aligned and captioned
  *  - row:    several images and nothing else on the line → side by side, each with its caption
@@ -104,7 +122,7 @@ export function classify(unit: HTMLElement): Layout {
 			segs.push({ text: false, units: [] });
 			continue;
 		}
-		if (el.classList.contains("cm-widgetBuffer") || el.classList.contains("nis-caption")) continue;
+		if (["cm-widgetBuffer", "nis-caption", "nis-broken-box"].some((c) => el.classList.contains(c))) continue;
 		if (isImageUnit(el)) cur.units.push(el);
 		else if (hasText(el.textContent)) cur.text = true;
 	}
@@ -131,8 +149,12 @@ class Decorator {
 	}
 
 	scan(doc: Document): void {
+		const showBroken = this.plugin.settings.showBroken;
 		doc.querySelectorAll<HTMLImageElement>(IMG_SELECTOR).forEach((img) => {
-			if (isDecoratable(img)) void this.decorate(img);
+			if (!isDecoratable(img)) return;
+			void this.decorate(img);
+			// also pictures that failed before we were listening (e.g. on startup)
+			if (showBroken && hasFailed(img)) this.plugin.broken.mark(img);
 		});
 	}
 
@@ -259,14 +281,17 @@ class Decorator {
 		const needsHost = !!align || !!caption || kind === "row";
 
 		// Reading view, bare <img> (external images have no container): wrap it ourselves.
+		// The notice of a picture that failed to load stays with it.
+		const notice = this.plugin.broken.boxOf(img);
 		if (!embed && !inEditor) {
+			const content = notice ? [img, notice] : [img];
 			if (needsHost && !wrapper) {
 				wrapper = img.ownerDocument.createElement("span");
 				wrapper.className = "nis-figure";
 				img.before(wrapper);
-				wrapper.appendChild(img);
+				wrapper.append(...content);
 			} else if (!needsHost && wrapper) {
-				wrapper.replaceWith(img);
+				wrapper.replaceWith(...content);
 				wrapper = null;
 			}
 		}
@@ -278,7 +303,9 @@ class Decorator {
 
 		// Layout is done by CSS classes (see styles.css). Their selectors are strong enough to beat
 		// Obsidian ≥ 1.12.4's `margin: 0 !important` on Live Preview blocks, yet themes can override them.
-		img.classList.add("nis-img");
+		// toggle, not add: adding a class that is already there still counts as a change of the page, and
+		// the page observer would call for the next scan, and so on without end
+		img.classList.toggle("nis-img", true);
 		const plainLpBlock = kind === "block" && !wrap && !needsHost && !!embed?.parentElement?.classList.contains("cm-content");
 		const classes: Record<string, boolean> = {
 			"nis-host": !!host && needsHost,
@@ -302,6 +329,7 @@ class Decorator {
 		// The child of the host that holds the picture (Obsidian's .image-wrapper, or the <img>).
 		let anchor: HTMLElement = img;
 		if (host) while (anchor.parentElement && anchor.parentElement !== host) anchor = anchor.parentElement;
+		if (notice && notice.parentElement === anchor.parentElement) anchor = notice;
 
 		// Caption goes right after that box, inside the host. In Live Preview only inside
 		// non-editable widgets, never in CodeMirror's own lines.
@@ -312,12 +340,12 @@ class Decorator {
 			if (!cap) {
 				cap = img.ownerDocument.createElement("span");
 				cap.className = "nis-caption";
+				// reports the height now and whenever it changes, without forcing a layout here
 				this.capObserver?.observe(cap);
 			}
 			if (cap.previousElementSibling !== anchor) anchor.after(cap);
 			if (cap.textContent !== caption) cap.textContent = caption;
 			host.classList.toggle("nis-has-caption", true);
-			this.syncCaptionHeight(cap);
 		} else {
 			if (cap) {
 				this.capObserver?.unobserve(cap);
@@ -332,7 +360,8 @@ class Decorator {
 
 	/** The image a caption belongs to. */
 	imageOfCaption(cap: Element): HTMLImageElement | null {
-		const prev = cap.previousElementSibling;
+		let prev = cap.previousElementSibling;
+		if (prev?.classList.contains("nis-broken-box")) prev = prev.previousElementSibling;
 		if (!prev) return null;
 		return (prev.tagName === "IMG" ? prev : prev.querySelector("img")) as HTMLImageElement | null;
 	}
@@ -548,8 +577,8 @@ export default class ImageStudioPlugin extends Plugin {
 	decorator!: Decorator;
 	lightbox!: Lightbox;
 	broken!: BrokenImages;
-	private observers: MutationObserver[] = [];
-	private docs = new Set<Document>();
+	/** Every window's document, with the listeners registered on it. */
+	private docs = new Map<Document, Component>();
 	private scanTimer: number | null = null;
 	private lastX = -1;
 	private lastY = -1;
@@ -572,15 +601,22 @@ export default class ImageStudioPlugin extends Plugin {
 			// Capture this section's own source now, so captions/alignment also work where the DOM
 			// isn't in a note tab (PDF export) and don't depend on later line shifts.
 			const info = ctx.getSectionInfo(el);
-			if (info) {
-				const lines = info.text.split("\n").slice(info.lineStart, info.lineEnd + 1).join("\n");
-				sectionLinks.set(el, findImageLinks(lines));
-			}
-			this.decorator.watchRendered(el);
+			const links = info ? linksInLines(info.text, info.lineStart, info.lineEnd) : [];
+			if (info) sectionLinks.set(el, links);
+			// most sections have no picture and need no attention
+			if (links.length || el.querySelector("img, .internal-embed")) this.decorator.watchRendered(el);
 		});
+		this.registerEditorExtension([
+			this.broken.extension,
+			// a link can change without its picture being drawn anew (undo, find and replace…)
+			EditorView.updateListener.of((u) => {
+				if (u.docChanged) this.scheduleScan();
+			}),
+		]);
 
 		this.attachDocument(activeDocument);
 		this.registerEvent(this.app.workspace.on("window-open", (_w, win) => this.attachDocument(win.document)));
+		this.registerEvent(this.app.workspace.on("window-close", (_w, win) => this.detachDocument(win.document)));
 		this.registerEvent(
 			this.app.vault.on("modify", (f) => {
 				if (f instanceof TFile) this.resolver.invalidate(f.path);
@@ -597,9 +633,9 @@ export default class ImageStudioPlugin extends Plugin {
 				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 				if (!view) return false;
 				if (!checking) {
-					const imgs = this.imagesIn(view.contentEl);
-					if (!imgs.length) new Notice(t("noImages"));
-					else this.lightbox.open(imgs, 0, imgs.map((i) => this.decorator.captionOf(i)));
+					const pictures = this.picturesOf(view);
+					if (!pictures.length) new Notice(t("noImages"));
+					else this.lightbox.open(view.contentEl.ownerDocument, pictures, 0);
 				}
 				return true;
 			},
@@ -617,15 +653,18 @@ export default class ImageStudioPlugin extends Plugin {
 		});
 		registerCursorCommands(this);
 
-		this.app.workspace.onLayoutReady(() => this.scheduleScan());
+		this.app.workspace.onLayoutReady(() => {
+			// windows that were open before the plugin was
+			this.app.workspace.iterateAllLeaves((leaf) => this.attachDocument(leaf.view.containerEl.ownerDocument));
+			this.scheduleScan();
+		});
 	}
 
 	onunload(): void {
-		this.observers.forEach((o) => o.disconnect());
 		this.decorator?.stop();
 		this.overlay?.destroy();
 		this.lightbox?.close();
-		this.docs.forEach((d) => {
+		this.docs.forEach((_listeners, d) => {
 			this.decorator?.strip(d);
 			this.broken?.stripAll(d);
 			d.body.classList.remove("nis-resizing");
@@ -635,15 +674,24 @@ export default class ImageStudioPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const saved = (await this.loadData()) as Partial<ImageStudioSettings> | null;
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
+		this.settings = cleanSettings(await this.loadData());
 		setLanguage(this.settings.language);
 		this.languageApplied = this.settings.language;
 	}
 
+	/** data.json was changed from outside (Obsidian Sync, another device): use it instead of overwriting it later. */
+	async onExternalSettingsChange(): Promise<void> {
+		this.settings = cleanSettings(await this.loadData());
+		this.applySettings();
+	}
+
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
-		if (!this.settings.showBroken) this.docs.forEach((d) => this.broken.stripAll(d));
+		this.applySettings();
+	}
+
+	private applySettings(): void {
+		if (!this.settings.showBroken) this.docs.forEach((_listeners, d) => this.broken.stripAll(d));
 		this.applyLanguage();
 		this.applySpacing();
 		this.decorator.invalidateAll();
@@ -656,7 +704,7 @@ export default class ImageStudioPlugin extends Plugin {
 			"--nis-wrap-gap-x": `${this.settings.wrapGapX}px`,
 			"--nis-wrap-gap-y": `${this.settings.wrapGapY}px`,
 		};
-		this.docs.forEach((d) => d.body?.setCssProps(props));
+		this.docs.forEach((_listeners, d) => d.body?.setCssProps(props));
 	}
 
 	/** Switch the interface language: rebuild the hover toolbar so its labels follow. */
@@ -672,17 +720,18 @@ export default class ImageStudioPlugin extends Plugin {
 
 	private attachDocument(doc: Document): void {
 		if (this.docs.has(doc)) return;
-		this.docs.add(doc);
+		const listeners = this.addChild(new Component());
+		this.docs.set(doc, listeners);
 		this.applySpacing();
 		const win = doc.defaultView ?? window;
 
-		this.registerDomEvent(doc, "mouseover", (e: MouseEvent) => {
+		listeners.registerDomEvent(doc, "mouseover", (e: MouseEvent) => {
 			if (this.overlay.dragging) return;
 			const img = imageAt(e.target);
 			if (img) this.overlay.show(img);
 		});
 
-		this.registerDomEvent(doc, "mousemove", (e: MouseEvent) => {
+		listeners.registerDomEvent(doc, "mousemove", (e: MouseEvent) => {
 			this.lastX = e.clientX;
 			this.lastY = e.clientY;
 			this.lastDoc = doc;
@@ -696,10 +745,10 @@ export default class ImageStudioPlugin extends Plugin {
 			}
 		});
 
-		this.registerDomEvent(doc, "mouseleave", () => this.overlay.hide());
+		listeners.registerDomEvent(doc, "mouseleave", () => this.overlay.hide());
 
 		// Touch devices have no hover: tap an image to show its controls.
-		this.registerDomEvent(
+		listeners.registerDomEvent(
 			doc,
 			"pointerdown",
 			(e: PointerEvent) => {
@@ -712,20 +761,20 @@ export default class ImageStudioPlugin extends Plugin {
 			{ capture: true },
 		);
 
-		this.registerDomEvent(
+		listeners.registerDomEvent(
 			doc,
 			"dblclick",
 			(e: MouseEvent) => {
 				if (!this.settings.dblClickZoom || !isEligible(e.target)) return;
 				e.preventDefault();
 				e.stopPropagation();
-				this.openLightbox(e.target);
+				void this.openLightbox(e.target);
 			},
 			{ capture: true },
 		);
 
 		// Click a caption to edit it (like Notion).
-		this.registerDomEvent(
+		listeners.registerDomEvent(
 			doc,
 			"click",
 			(e: MouseEvent) => {
@@ -740,52 +789,58 @@ export default class ImageStudioPlugin extends Plugin {
 		);
 
 		// online pictures that fail to load get a notice with the address and what to do
-		this.registerDomEvent(
+		listeners.registerDomEvent(
 			doc,
 			"error",
 			(e: Event) => {
-				if (isDecoratable(e.target) && isRemote(e.target.getAttribute("src") ?? "")) this.broken.mark(e.target);
+				if (!isDecoratable(e.target) || !isRemote(e.target.getAttribute("src") ?? "")) return;
+				this.broken.mark(e.target);
+				this.scheduleScan();
 			},
 			{ capture: true },
 		);
-		this.registerDomEvent(
+		listeners.registerDomEvent(
 			doc,
 			"load",
 			(e: Event) => {
 				const img = e.target as HTMLElement;
-				if (img?.tagName === "IMG" && img.classList.contains("nis-broken-img")) this.broken.unmark(img as HTMLImageElement);
+				if (img?.tagName !== "IMG" || !img.classList.contains("nis-broken-img")) return;
+				this.broken.unmark(img as HTMLImageElement);
+				this.scheduleScan();
 			},
 			{ capture: true },
 		);
 
-		this.registerDomEvent(doc, "scroll", () => this.overlay.position(), { capture: true, passive: true });
-		this.registerDomEvent(win, "resize", () => this.overlay.position());
+		listeners.registerDomEvent(doc, "scroll", () => this.overlay.position(), { capture: true, passive: true });
+		listeners.registerDomEvent(win, "resize", () => this.overlay.position());
 
-		const mo = new MutationObserver(() => this.scheduleScan());
+		const mo = new MutationObserver((records) => {
+			if (this.scanTimer == null && touchesImages(records)) this.scheduleScan();
+		});
 		mo.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["alt", "src", "class"] });
-		this.observers.push(mo);
+		listeners.register(() => mo.disconnect());
 		this.scheduleScan();
+	}
+
+	/** A window was closed: let go of it. */
+	private detachDocument(doc: Document): void {
+		const listeners = this.docs.get(doc);
+		if (!listeners) return;
+		if (this.overlay.img?.ownerDocument === doc) this.overlay.hide();
+		this.docs.delete(doc);
+		this.removeChild(listeners);
 	}
 
 	scheduleScan(): void {
 		if (this.scanTimer != null) return;
 		this.scanTimer = window.setTimeout(() => {
 			this.scanTimer = null;
-			this.docs.forEach((d) => {
-				if (!d.body) return;
-				this.decorator.scan(d);
-				this.markBroken(d);
+			this.docs.forEach((_listeners, d) => {
+				if (d.body) this.decorator.scan(d);
 			});
+			this.broken.syncEditors();
 			if (this.overlay.img) this.overlay.position();
 		}, 120);
-	}
-
-	/** Pictures that failed before we were listening (e.g. on startup). */
-	private markBroken(doc: Document): void {
-		if (!this.settings.showBroken) return;
-		doc.querySelectorAll<HTMLImageElement>(IMG_SELECTOR).forEach((img) => {
-			if (img.complete && img.naturalWidth === 0 && isDecoratable(img) && isRemote(img.getAttribute("src") ?? "")) this.broken.mark(img);
-		});
 	}
 
 	/** After a re-render the hovered <img> is replaced; pick up the new one under the pointer. */
@@ -824,21 +879,39 @@ export default class ImageStudioPlugin extends Plugin {
 		return Math.max(this.settings.minWidth, Math.floor(w));
 	}
 
-	imagesIn(root: Element): HTMLImageElement[] {
-		return Array.from(root.querySelectorAll("img")).filter((i) => isEligible(i));
+	/**
+	 * Every picture of a note, in order, from its links. (The page itself only holds those near the
+	 * visible part of the note.)
+	 */
+	private picturesOf(view: MarkdownView): Array<ViewerPicture & { from: number }> {
+		const path = view.file?.path ?? "";
+		const out: Array<ViewerPicture & { from: number }> = [];
+		for (const link of findImageLinks(view.getViewData())) {
+			if (!isPicture(this, link, path)) continue;
+			let src = isRemote(link.target) ? downloadUrl(link.target) : link.target;
+			if (!/^[a-z][a-z0-9+.-]+:/i.test(src)) {
+				const file = vaultFileOf(this, link, path);
+				if (!file) continue;
+				src = this.app.vault.getResourcePath(file);
+			}
+			out.push({ src, caption: isMeaningfulCaption(link.caption, link.target) ? link.caption : "", from: link.from });
+		}
+		return out;
 	}
 
-	openLightbox(img: HTMLImageElement): void {
-		const view = this.resolver.findView(img);
-		const root = view?.contentEl ?? img.ownerDocument.body;
-		let imgs = this.imagesIn(root);
-		if (!imgs.includes(img)) imgs = [img];
+	async openLightbox(img: HTMLImageElement): Promise<void> {
+		const own = { src: img.currentSrc || img.src, caption: this.decorator.captionOf(img) };
+		const view = img.closest(".markdown-embed") ? null : this.resolver.findView(img);
+		const link = view ? await this.resolver.read(img) : null;
+		const pictures = view && link ? this.picturesOf(view) : [];
+		const index = pictures.findIndex((p) => p.from === link?.from);
 		this.overlay.hide();
-		this.lightbox.open(
-			imgs,
-			imgs.indexOf(img),
-			imgs.map((i) => this.decorator.captionOf(i)),
-		);
+		// what the page shows is certain; the note's other pictures come from their links
+		if (index < 0) this.lightbox.open(img.ownerDocument, [own], 0);
+		else {
+			pictures[index] = { ...pictures[index], src: own.src };
+			this.lightbox.open(img.ownerDocument, pictures, index);
+		}
 	}
 
 	/**
@@ -902,7 +975,7 @@ export default class ImageStudioPlugin extends Plugin {
 		const src = img.currentSrc || img.getAttribute("src") || "";
 		try {
 			let canvas: HTMLCanvasElement;
-			if (isRemote(src)) canvas = await fetchPicture(img.ownerDocument, src);
+			if (isRemote(src)) canvas = (await fetchPicture(img.ownerDocument, src)).canvas;
 			else {
 				canvas = img.ownerDocument.createElement("canvas");
 				canvas.width = img.naturalWidth || img.width;
@@ -932,11 +1005,11 @@ export default class ImageStudioPlugin extends Plugin {
 		await this.openEditor(link, sourcePath, img, (newTarget) => this.retarget(img, link, newTarget, sourcePath));
 	}
 
-	/** Format, quality and size limit for saving an edited picture (from the settings). */
-	exportOptionsFor(target: string): ExportOptions {
+	/** Format, quality and size limit for saving an edited picture (from the settings and its file type). */
+	exportOptionsFor(target: string, mime = ""): ExportOptions {
 		const s = this.settings;
 		return {
-			...outputFormat(target, s.outputFormat),
+			...outputFormat(target, s.outputFormat, mime),
 			quality: Math.min(100, Math.max(10, s.outputQuality)) / 100,
 			maxEdge: parseInt(String(s.maxEdge), 10) || 0,
 		};
@@ -950,7 +1023,7 @@ export default class ImageStudioPlugin extends Plugin {
 		const target = link.target;
 		const remote = isRemote(target);
 		const loading = new Notice(t("loadingImage"), 0);
-		let picture: HTMLCanvasElement;
+		let picture: LoadedPicture;
 		try {
 			picture = await loadPicture(this, link, sourcePath, img, img?.ownerDocument ?? activeDocument);
 		} catch (err) {
@@ -962,8 +1035,8 @@ export default class ImageStudioPlugin extends Plugin {
 		}
 		new ImageEditorModal(
 			this.app,
-			picture,
-			this.exportOptionsFor(target),
+			picture.canvas,
+			this.exportOptionsFor(target, picture.mime),
 			this.settings.editorPrefs,
 			(prefs) => {
 				this.settings.editorPrefs = prefs;
@@ -999,16 +1072,9 @@ export default class ImageStudioPlugin extends Plugin {
 		const done = img.isConnected ? await this.resolver.update(img, (m) => m, newTarget) : null;
 		if (done != null) return;
 		const file = this.app.vault.getAbstractFileByPath(sourcePath);
-		let replaced = false;
-		if (file instanceof TFile) {
-			await this.app.vault.process(file, (data) => {
-				const at = data.indexOf(link.raw);
-				if (at < 0) return data;
-				replaced = true;
-				return data.slice(0, at) + serialize(link, link, newTarget) + data.slice(at + link.raw.length);
-			});
-		}
-		if (!replaced) throw new Error(t("notFound"));
+		const note = file instanceof TFile ? file : null;
+		const editor = note ? editorOf(this.app, note)?.editor ?? null : null;
+		await replaceLink(this, editor, note, link, serialize(link, link, newTarget));
 	}
 
 	async copyEmbed(img: HTMLImageElement): Promise<void> {

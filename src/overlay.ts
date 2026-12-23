@@ -131,7 +131,10 @@ export class ImageOverlay {
 		// Tiny inline pictures (formula images, icons) don't get controls.
 		const r = img.getBoundingClientRect();
 		if (r.width < 40 || r.height < 24) return;
-		if (img.ownerDocument !== this.el.ownerDocument) img.ownerDocument.body.appendChild(this.el);
+		if (img.ownerDocument !== this.el.ownerDocument) {
+			this.stopTracking(); // it follows the frames of the window it was in
+			img.ownerDocument.body.appendChild(this.el);
+		}
 		const changed = this.img !== img;
 		this.img = img;
 		this.el.classList.remove("nis-hidden");
@@ -191,7 +194,13 @@ export class ImageOverlay {
 		const r = this.visibleRect();
 		if (r && x >= r.left - 3 && x <= r.right + 3 && y >= r.top - 3 && y <= r.bottom + 3) return true;
 		const tb = this.toolbar.getBoundingClientRect();
-		return tb.width > 0 && x >= tb.left - 4 && x <= tb.right + 4 && y >= tb.top - 4 && y <= tb.bottom + 4;
+		// a toolbar wider than its small image: also the corner between them, which the pointer cuts
+		// through on its way
+		const outside = this.el.classList.contains("is-toolbar-outside");
+		const below = this.el.classList.contains("is-toolbar-below");
+		const over = outside && below ? 28 : 4;
+		const under = outside && !below ? 28 : 4;
+		return tb.width > 0 && x >= tb.left - 4 && x <= tb.right + 4 && y >= tb.top - over && y <= tb.bottom + under;
 	}
 
 	private visibleRect(): Rect | null {
@@ -226,6 +235,8 @@ export class ImageOverlay {
 			return;
 		}
 		this.el.classList.remove("nis-hidden");
+		const tbw = this.toolbar.offsetWidth || 260;
+		const tbh = this.toolbar.offsetHeight || 30;
 		this.el.setCssStyles({
 			left: `${vis.left}px`,
 			top: `${vis.top}px`,
@@ -240,9 +251,16 @@ export class ImageOverlay {
 		lh.setCssStyles({ height: `${hh}px`, top, left: `${r.left - vis.left + inset}px` });
 		rh.setCssStyles({ height: `${hh}px`, top, left: `${r.right - vis.left - inset - 6}px` });
 
-		const tbw = this.toolbar.offsetWidth || 260;
-		const outside = vis.width < tbw + 16 || vis.height < 64;
+		// No room on the image: put the toolbar above it, or below it at the top of the note, and
+		// keep it inside the window (small images at the right edge).
+		const outside = vis.width < tbw + 16 || vis.height < Math.max(64, tbh + 16);
+		const win = img.ownerDocument.defaultView ?? window;
+		const scroller = img.closest(".cm-scroller, .markdown-preview-view");
+		const ceiling = Math.max(0, scroller?.getBoundingClientRect().top ?? 0);
 		this.el.classList.toggle("is-toolbar-outside", outside);
+		this.el.classList.toggle("is-toolbar-below", outside && vis.top - tbh - 4 < ceiling);
+		const shift = Math.max(4 - vis.left, Math.min(0, win.innerWidth - 4 - tbw - vis.left));
+		this.toolbar.setCssStyles({ left: outside ? `${shift}px` : "" });
 	}
 
 	private async refreshState(): Promise<void> {
@@ -315,7 +333,9 @@ export class ImageOverlay {
 		const startW = img.getBoundingClientRect().width;
 		const factor = this.plugin.decorator.resizeFactor(img);
 		const maxW = Math.max(s.minWidth, this.plugin.maxWidthFor(img));
-		const body = img.ownerDocument.body;
+		const doc = img.ownerDocument;
+		const body = doc.body;
+		const inlineWidth = img.style.width;
 		let width = Math.round(startW);
 		let moved = false;
 
@@ -339,19 +359,36 @@ export class ImageOverlay {
 			this.badge.textContent = `${width} px · ${pct}%`;
 			this.position();
 		};
-		const onUp = () => {
+		const finish = (commit: boolean) => {
 			handle.removeEventListener("pointermove", onMove);
 			handle.removeEventListener("pointerup", onUp);
-			handle.removeEventListener("pointercancel", onUp);
+			handle.removeEventListener("pointercancel", onCancel);
+			doc.removeEventListener("keydown", onKey, true);
 			this.dragging = false;
 			body.classList.remove("nis-resizing");
 			this.el.classList.remove("is-dragging");
 			handle.classList.remove("is-active");
-			if (moved) void this.plugin.commitWidth(img, width);
+			if (!moved) return;
+			if (commit) void this.plugin.commitWidth(img, width);
+			else {
+				img.classList.remove("nis-dragging-img");
+				img.setCssStyles({ width: inlineWidth });
+				this.position();
+			}
+		};
+		const onUp = () => finish(true);
+		const onCancel = () => finish(false);
+		// Esc while dragging: leave the image as it was
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key !== "Escape") return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			finish(false);
 		};
 		handle.addEventListener("pointermove", onMove);
 		handle.addEventListener("pointerup", onUp);
-		handle.addEventListener("pointercancel", onUp);
+		handle.addEventListener("pointercancel", onCancel);
+		doc.addEventListener("keydown", onKey, true);
 		this.badge.textContent = `${width} px`;
 	}
 }

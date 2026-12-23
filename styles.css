@@ -206,10 +206,15 @@ img.nis-dragging-img:not(#nis) {
 	opacity: 0;
 	animation: nis-fade-in 120ms ease-out 40ms forwards;
 }
+/* no room on the image: above it, or below it (the plugin sets `left` to stay inside the window) */
 .nis-overlay.is-toolbar-outside .nis-toolbar {
 	top: auto;
 	bottom: calc(100% + 4px);
 	left: 0;
+}
+.nis-overlay.is-toolbar-outside.is-toolbar-below .nis-toolbar {
+	top: calc(100% + 4px);
+	bottom: auto;
 }
 .nis-overlay.is-dragging .nis-toolbar { display: none !important; }
 
@@ -234,6 +239,13 @@ img.nis-dragging-img:not(#nis) {
 	color: var(--interactive-accent);
 	background: var(--background-modifier-hover);
 }
+/* fingers need more room than a mouse pointer */
+.is-mobile .nis-tb-btn {
+	width: 34px;
+	height: 36px;
+}
+.is-mobile .nis-tb-btn svg { width: 18px; height: 18px; }
+.is-mobile .nis-handle::before { inset: -14px -16px; }
 .nis-tb-sep {
 	width: 1px;
 	height: 16px;
@@ -619,6 +631,7 @@ body.nis-resizing * {
 	background-image: radial-gradient(var(--background-modifier-border) 1px, transparent 1px);
 	background-size: 16px 16px;
 	user-select: none;
+	touch-action: none;
 }
 /* the canvas fills the stage; the picture is drawn into it with the zoom and position */
 .nis-ed-canvas {
@@ -903,7 +916,7 @@ body.nis-resizing * {
 
 /* ── Online picture that failed to load ───────────────────────── */
 img.nis-broken-img:not(#nis) {
-	display: none;
+	display: none !important;
 }
 .nis-broken-box {
 	display: inline-flex;

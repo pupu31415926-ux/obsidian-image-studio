@@ -1,7 +1,7 @@
-import { App, MarkdownView, Modal, Notice, TFile, requestUrl, setIcon } from "obsidian";
-import { isRemote, vaultFileOf } from "./edit-image";
+import { App, MarkdownView, Modal, Notice, TFile, requestUrl } from "obsidian";
+import { isPicture, isRemote, vaultFileOf } from "./edit-image";
 import { t, tf } from "./i18n";
-import { ImageLink, findImageLinks, serialize } from "./links";
+import { ImageLink, findImageLinks, serialize, writtenTarget } from "./links";
 import type ImageStudioPlugin from "./main";
 
 /**
@@ -16,11 +16,6 @@ export function githubPictureUrl(url: string): string | null {
 	return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`;
 }
 
-/** The URL of a markdown image link, without <…>. */
-function urlOf(link: ImageLink): string {
-	return link.kind === "md" ? link.url.replace(/^<|>$/g, "") : link.target;
-}
-
 export interface LinkProblem {
 	link: ImageLink;
 	/** 0-based line in the note */
@@ -33,13 +28,17 @@ export interface LinkProblem {
 /** Is this image link fine? Online images are asked for (HEAD first), vault images looked up. */
 async function checkOne(plugin: ImageStudioPlugin, link: ImageLink, sourcePath: string): Promise<Omit<LinkProblem, "link" | "line"> | null> {
 	const target = link.target;
-	if (!isRemote(target)) return vaultFileOf(plugin, link, sourcePath) ? null : { reason: t("reasonMissing") };
-	const raw = githubPictureUrl(urlOf(link));
+	if (!isRemote(target)) {
+		// data:, file:, app: … are not in the vault, and can't be asked for either
+		if (/^[a-z][a-z0-9+.-]+:/i.test(target)) return null;
+		return vaultFileOf(plugin, link, sourcePath) ? null : { reason: t("reasonMissing") };
+	}
+	const raw = githubPictureUrl(writtenTarget(link));
 	if (raw) return { reason: t("reasonBlob"), fix: raw };
 	try {
 		let res = await requestUrl({ url: target, method: "HEAD", throw: false });
-		// some servers do not answer HEAD
-		if (res.status === 405 || res.status === 501 || res.status === 403) res = await requestUrl({ url: target, throw: false });
+		// some servers do not answer HEAD: ask again the ordinary way unless the picture is really gone
+		if (res.status >= 400 && res.status !== 404 && res.status !== 410) res = await requestUrl({ url: target, throw: false });
 		if (res.status >= 400) return { reason: tf("reasonHttp", { status: res.status }) };
 		const headers = res.headers ?? {};
 		const type = (headers["content-type"] ?? headers["Content-Type"] ?? "").toLowerCase();
@@ -50,24 +49,32 @@ async function checkOne(plugin: ImageStudioPlugin, link: ImageLink, sourcePath: 
 	}
 }
 
-/** Check every image link of a note text, a few at a time. */
+/**
+ * Check every image link of a note text, a few at a time. A picture used several times is asked for
+ * once. `cancelled` is looked at between requests.
+ */
 export async function checkLinks(
 	plugin: ImageStudioPlugin,
 	text: string,
 	sourcePath: string,
 	progress: (done: number, total: number) => void,
+	cancelled: () => boolean = () => false,
 ): Promise<{ total: number; problems: LinkProblem[] }> {
-	const links = findImageLinks(text);
+	const links = findImageLinks(text).filter((l) => isPicture(plugin, l, sourcePath));
 	const lineOf = (offset: number) => text.slice(0, offset).split("\n").length - 1;
 	const problems: LinkProblem[] = [];
+	const asked = new Map<string, ReturnType<typeof checkOne>>();
 	let done = 0;
 	progress(0, links.length);
 	const queue = links.slice();
 	const worker = async () => {
-		for (let link = queue.shift(); link; link = queue.shift()) {
-			const p = await checkOne(plugin, link, sourcePath);
+		for (let link = queue.shift(); link && !cancelled(); link = queue.shift()) {
+			const key = `${link.kind} ${writtenTarget(link)}`;
+			const answer = asked.get(key) ?? checkOne(plugin, link, sourcePath);
+			asked.set(key, answer);
+			const p = await answer;
 			if (p) problems.push({ link, line: lineOf(link.from), ...p });
-			progress(++done, links.length);
+			if (!cancelled()) progress(++done, links.length);
 		}
 	};
 	await Promise.all([worker(), worker(), worker(), worker()]);
@@ -76,7 +83,7 @@ export async function checkLinks(
 }
 
 /** The open editor of a note, if any. */
-function editorOf(app: App, file: TFile): MarkdownView | null {
+export function editorOf(app: App, file: TFile): MarkdownView | null {
 	let found: MarkdownView | null = null;
 	app.workspace.iterateAllLeaves((leaf) => {
 		if (!found && leaf.view instanceof MarkdownView && leaf.view.file?.path === file.path && leaf.view.getMode() === "source") {
@@ -94,7 +101,7 @@ export async function replaceImageUrls(app: App, file: TFile, map: Map<string, s
 	const edit = (text: string): { text: string; count: number; changes: Array<{ from: number; to: number; text: string }> } => {
 		const changes: Array<{ from: number; to: number; text: string }> = [];
 		for (const link of findImageLinks(text)) {
-			const next = map.get(urlOf(link));
+			const next = map.get(writtenTarget(link));
 			if (next) changes.push({ from: link.from, to: link.to, text: serialize(link, link, next) });
 		}
 		let out = text;
@@ -127,6 +134,7 @@ export class LinkCheckModal extends Modal {
 	private statusEl!: HTMLDivElement;
 	private buttons!: HTMLDivElement;
 	private running = false;
+	private closed = false;
 
 	constructor(
 		private plugin: ImageStudioPlugin,
@@ -145,6 +153,7 @@ export class LinkCheckModal extends Modal {
 	}
 
 	onClose(): void {
+		this.closed = true;
 		this.contentEl.empty();
 	}
 
@@ -159,10 +168,15 @@ export class LinkCheckModal extends Modal {
 		this.listEl.empty();
 		this.buttons.empty();
 		const text = await this.noteText();
-		const { total, problems } = await checkLinks(this.plugin, text, this.file.path, (done, all) =>
-			this.statusEl.setText(tf("checking", { done, total: all })),
+		const { total, problems } = await checkLinks(
+			this.plugin,
+			text,
+			this.file.path,
+			(done, all) => this.statusEl.setText(tf("checking", { done, total: all })),
+			() => this.closed,
 		);
 		this.running = false;
+		if (this.closed) return;
 		this.show(total, problems);
 	}
 
@@ -179,7 +193,7 @@ export class LinkCheckModal extends Modal {
 			const head = row.createDiv({ cls: "nis-check-head" });
 			head.createSpan({ cls: "nis-check-line", text: tf("lineNo", { n: p.line + 1 }) });
 			head.createSpan({ cls: "nis-check-reason", text: p.reason });
-			const url = urlOf(p.link);
+			const url = writtenTarget(p.link);
 			row.createDiv({ cls: "nis-check-url", text: url, attr: { title: url } });
 			const actions = row.createDiv({ cls: "nis-check-actions" });
 			if (p.fix) {
@@ -197,7 +211,7 @@ export class LinkCheckModal extends Modal {
 		const fixable = problems.filter((p) => p.fix);
 		if (fixable.length > 1) {
 			const all = this.buttons.createEl("button", { cls: "mod-cta", text: tf("fixAll", { n: fixable.length }) });
-			all.addEventListener("click", () => void this.fix(new Map(fixable.map((p) => [urlOf(p.link), p.fix!]))));
+			all.addEventListener("click", () => void this.fix(new Map(fixable.map((p) => [writtenTarget(p.link), p.fix!]))));
 		}
 		const again = this.buttons.createEl("button", { text: t("recheck") });
 		again.addEventListener("click", () => void this.run());
@@ -220,79 +234,5 @@ export class LinkCheckModal extends Modal {
 			view.editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
 		}
 		this.close();
-	}
-}
-
-/**
- * In-note notice for an online picture that failed to load: what went wrong, the address, and
- * buttons to retry, copy the address, open it in the browser — or fix a GitHub page link.
- */
-export class BrokenImages {
-	constructor(private plugin: ImageStudioPlugin) {}
-
-	private boxOf(img: HTMLImageElement): HTMLElement | null {
-		const next = img.nextElementSibling;
-		return next?.classList.contains("nis-broken-box") ? (next as HTMLElement) : null;
-	}
-
-	mark(img: HTMLImageElement): void {
-		if (!this.plugin.settings.showBroken) return;
-		const src = img.getAttribute("src") ?? "";
-		if (!isRemote(src) || this.boxOf(img)) return;
-		const doc = img.ownerDocument;
-		img.classList.add("nis-broken-img");
-		const box = doc.createElement("span");
-		box.className = "nis-broken-box nis-ui";
-		box.setAttribute("contenteditable", "false");
-		const head = box.createSpan({ cls: "nis-broken-head" });
-		setIcon(head.createSpan({ cls: "nis-broken-icon" }), "image-off");
-		const raw = githubPictureUrl(src);
-		head.createSpan({ cls: "nis-broken-title", text: raw ? t("reasonBlob") : t("brokenTitle") });
-		box.createSpan({ cls: "nis-broken-url", text: src, attr: { title: src } });
-		const actions = box.createSpan({ cls: "nis-broken-actions" });
-		const button = (label: string, fn: () => void, cta = false) => {
-			const b = actions.createEl("button", { text: label, cls: cta ? "mod-cta" : "" });
-			// keep the click away from the editor (it would move the cursor into the link)
-			b.addEventListener("mousedown", (e) => {
-				e.preventDefault();
-				e.stopPropagation();
-			});
-			b.addEventListener("click", (e) => {
-				e.preventDefault();
-				e.stopPropagation();
-				fn();
-			});
-		};
-		if (raw) button(t("fixRaw"), () => void this.fix(img, raw), true);
-		button(t("retry"), () => this.retry(img));
-		button(t("copyUrl"), () => {
-			void navigator.clipboard.writeText(src).then(() => new Notice(t("urlCopied")));
-		});
-		button(t("openInBrowser"), () => window.open(src));
-		img.after(box);
-	}
-
-	unmark(img: HTMLImageElement): void {
-		img.classList.remove("nis-broken-img");
-		this.boxOf(img)?.remove();
-	}
-
-	private retry(img: HTMLImageElement): void {
-		const src = img.getAttribute("src");
-		this.unmark(img);
-		// setting the attribute again starts a new request
-		if (src) img.setAttribute("src", src);
-	}
-
-	private async fix(img: HTMLImageElement, url: string): Promise<void> {
-		const done = await this.plugin.resolver.update(img, (m) => m, url);
-		if (done == null) new Notice(t("notFound"));
-		else new Notice(tf("fixedN", { n: 1 }));
-	}
-
-	/** Remove every notice (plugin unload, or the setting was turned off). */
-	stripAll(doc: Document): void {
-		doc.querySelectorAll(".nis-broken-box").forEach((b) => b.remove());
-		doc.querySelectorAll(".nis-broken-img").forEach((i) => i.classList.remove("nis-broken-img"));
 	}
 }
