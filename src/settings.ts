@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting, type SettingDefinitionControl, type SettingDefinitionItem } from "obsidian";
+import { App, PluginSettingTab, Setting, type SettingDefinitionControl, type SettingDefinitionItem, requireApiVersion } from "obsidian";
 import type { OutputFormatSetting } from "./edit-image";
 import type { EditorPrefs } from "./editor";
 import { LANGUAGES, LanguageSetting, t } from "./i18n";
@@ -155,12 +155,16 @@ export class ImageStudioSettingTab extends PluginSettingTab {
 		await this.plugin.saveSettings();
 		if (key !== "language") return;
 		// show the page in the new language
-		if (typeof this.update === "function") this.update();
-		else this.display();
+		if (requireApiVersion("1.13.0")) this.update();
+		else this.showClassic();
 	}
 
 	// Obsidian < 1.13: the classic settings page, built from the same description.
 	display(): void {
+		this.showClassic();
+	}
+
+	private showClassic(): void {
 		const { containerEl } = this;
 		containerEl.empty();
 		for (const { heading, items } of sections()) {
