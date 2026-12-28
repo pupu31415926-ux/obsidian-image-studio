@@ -1,0 +1,35 @@
+/* The rules of Obsidian's interface that matter for image layout, in a minimal form. */
+* { box-sizing: border-box; }
+body {
+	margin: 0; font: 16px/1.5 sans-serif; color: var(--text-normal); background: var(--background-primary);
+	--background-primary: #fff; --background-secondary: #f5f5f5; --background-modifier-border: #ddd; --background-modifier-hover: #eee;
+	--text-normal: #222; --text-muted: #666; --text-faint: #999; --text-error: #c22; --text-accent: #7c5cff; --text-on-accent: #fff;
+	--interactive-accent: #7c5cff; --color-green: #2a2; --radius-s: 4px; --radius-m: 8px; --font-ui-small: 13px; --font-ui-smaller: 12px;
+}
+.workspace { display: flex; height: 100vh; }
+.workspace-leaf-content { flex: 1; min-width: 0; height: 100vh; }
+.view-content { height: 100%; }
+.markdown-source-view, .markdown-reading-view { height: 100%; }
+.markdown-source-view .cm-editor { height: 100%; }
+.cm-scroller, .markdown-reading-view > .markdown-preview-view { height: 100%; overflow: auto !important; }
+.cm-content, .markdown-reading-view > .markdown-preview-view > .markdown-preview-sizer { width: 100%; max-width: 700px; margin: 0 auto !important; padding: 20px 10px !important; }
+.markdown-source-view.mod-cm6 .cm-content > * { margin: 0 !important; }
+img { max-width: 100%; }
+img:not([height]) { height: auto; }
+.image-embed { display: inline-block; width: fit-content; max-width: 100%; }
+.markdown-embed { display: block; border-left: 2px solid #ccc; padding-left: 10px; }
+.image-wrapper { position: relative; width: fit-content; max-width: 100%; }
+.image-resize-corner { position: absolute; right: 0; bottom: 0; width: 8px; height: 8px; }
+.cm-content .image-embed.cm-embed-block, .cm-content > .image-embed { display: block; }
+table { border-collapse: collapse; }
+td, th { border: 1px solid #ccc; padding: 4px; }
+.callout { background: #eef; padding: 8px 12px; border-radius: 6px; }
+button { font: 13px sans-serif; padding: 5px 10px; border: 1px solid #ccc; border-radius: 6px; background: #fff; }
+button.mod-cta { background: #7c5cff; color: #fff; }
+.modal-container { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 50; }
+.modal-bg { position: absolute; inset: 0; background: #0006; }
+.modal { position: relative; background: #fff; padding: 16px; border-radius: 8px; max-height: 92vh; max-width: 96vw; overflow: auto; }
+.modal-close-button { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; }
+.modal-title { font-weight: 600; margin-bottom: 8px; }
+.modal-button-container { display: flex; gap: 8px; justify-content: flex-end; }
+.is-mobile .modal { max-width: 100vw; width: 100vw; padding: 8px; }

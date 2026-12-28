@@ -1,8 +1,11 @@
-import { App, MarkdownView, Modal, Notice, TFile, requestUrl } from "obsidian";
+import { App, MarkdownView, Notice, TFile } from "obsidian";
+import { StudioModal } from "./dialogs";
 import { isPicture, isRemote, vaultFileOf } from "./edit-image";
 import { t, tf } from "./i18n";
-import { ImageLink, findImageLinks, serialize, writtenTarget } from "./links";
+import { type ImageLink, findImageLinks, planEdit, writtenTarget } from "./links";
 import type ImageStudioPlugin from "./main";
+import { RequestError, header, request } from "./request";
+import { editorOf } from "./write";
 
 /**
  * A link to a GitHub *page* for an image (github.com/<owner>/<repo>/blob/<branch>/<path>). It opens
@@ -35,19 +38,27 @@ async function checkOne(plugin: ImageStudioPlugin, link: ImageLink, sourcePath: 
 	}
 	const raw = githubPictureUrl(writtenTarget(link));
 	if (raw) return { reason: t("reasonBlob"), fix: raw };
+	const limits = { timeout: 20_000, retries: 1 };
 	try {
-		let res = await requestUrl({ url: target, method: "HEAD", throw: false });
-		// some servers do not answer HEAD: ask again the ordinary way unless the picture is really gone
-		if (res.status >= 400 && res.status !== 404 && res.status !== 410) res = await requestUrl({ url: target, throw: false });
-		if (res.status >= 400) return { reason: tf("reasonHttp", { status: res.status }) };
-		const headers = res.headers ?? {};
-		const type = (headers["content-type"] ?? headers["Content-Type"] ?? "").toLowerCase();
-		if (type && !type.startsWith("image/") && !type.includes("octet-stream")) return { reason: t("reasonNotImage") };
+		let res = await request({ url: target, method: "HEAD" }, limits);
+		// Some servers don't answer HEAD: ask the ordinary way unless the picture is really gone, but only
+		// for its first bytes.
+		if (res.status >= 400 && res.status !== 404 && res.status !== 410) res = await request({ url: target, headers: { Range: "bytes=0-63" } }, limits);
+		// "too many requests" says nothing about the picture
+		if (res.status === 429) return null;
+		if (res.status >= 400 && res.status !== 416) return { reason: tf("reasonHttp", { status: res.status }) };
+		const type = header(res, "content-type").toLowerCase();
+		if (type && !type.startsWith("image/") && !/octet-stream|binary/.test(type)) return { reason: t("reasonNotImage") };
 		return null;
-	} catch {
-		return { reason: t("reasonNetwork") };
+	} catch (err) {
+		return { reason: err instanceof RequestError ? err.message : t("reasonNetwork") };
 	}
 }
+
+const hostOf = (url: string): string => /^https?:\/\/([^/?#]+)/i.exec(url)?.[1].toLowerCase() ?? "";
+/** Requests at the same time: in all, and to one server (image hosts turn away those who ask too fast). */
+const AT_ONCE = 6;
+const PER_HOST = 3;
 
 /**
  * Check every image link of a note text, a few at a time. A picture used several times is asked for
@@ -61,36 +72,43 @@ export async function checkLinks(
 	cancelled: () => boolean = () => false,
 ): Promise<{ total: number; problems: LinkProblem[] }> {
 	const links = findImageLinks(text).filter((l) => isPicture(plugin, l, sourcePath));
-	const lineOf = (offset: number) => text.slice(0, offset).split("\n").length - 1;
 	const problems: LinkProblem[] = [];
-	const asked = new Map<string, ReturnType<typeof checkOne>>();
+	// the same picture used several times is one job
+	const jobs = new Map<string, ImageLink[]>();
+	for (const l of links) {
+		const key = `${l.kind} ${writtenTarget(l)}`;
+		jobs.set(key, [...(jobs.get(key) ?? []), l]);
+	}
+	const waiting = Array.from(jobs.values());
+	const busy = new Map<string, number>();
+	let line = 0;
+	let at = 0;
+	const lines = new Map(links.map((l) => {
+		for (let nl = text.indexOf("\n", at); nl >= 0 && nl < l.from; nl = text.indexOf("\n", at)) {
+			line++;
+			at = nl + 1;
+		}
+		return [l, line];
+	}));
 	let done = 0;
 	progress(0, links.length);
-	const queue = links.slice();
 	const worker = async () => {
-		for (let link = queue.shift(); link && !cancelled(); link = queue.shift()) {
-			const key = `${link.kind} ${writtenTarget(link)}`;
-			const answer = asked.get(key) ?? checkOne(plugin, link, sourcePath);
-			asked.set(key, answer);
-			const p = await answer;
-			if (p) problems.push({ link, line: lineOf(link.from), ...p });
-			if (!cancelled()) progress(++done, links.length);
+		while (waiting.length && !cancelled()) {
+			const i = waiting.findIndex(([l]) => (busy.get(hostOf(l.target)) ?? 0) < PER_HOST);
+			if (i < 0) return; // the others will do them
+			const [same] = waiting.splice(i, 1);
+			const host = hostOf(same[0].target);
+			if (host) busy.set(host, (busy.get(host) ?? 0) + 1);
+			const p = await checkOne(plugin, same[0], sourcePath);
+			if (host) busy.set(host, (busy.get(host) ?? 1) - 1);
+			if (p) for (const link of same) problems.push({ link, line: lines.get(link) ?? 0, ...p });
+			done += same.length;
+			if (!cancelled()) progress(done, links.length);
 		}
 	};
-	await Promise.all([worker(), worker(), worker(), worker()]);
+	await Promise.all(Array.from({ length: AT_ONCE }, worker));
 	problems.sort((a, b) => a.link.from - b.link.from);
 	return { total: links.length, problems };
-}
-
-/** The open editor of a note, if any. */
-export function editorOf(app: App, file: TFile): MarkdownView | null {
-	let found: MarkdownView | null = null;
-	app.workspace.iterateAllLeaves((leaf) => {
-		if (!found && leaf.view instanceof MarkdownView && leaf.view.file?.path === file.path && leaf.view.getMode() === "source") {
-			found = leaf.view;
-		}
-	});
-	return found;
 }
 
 /**
@@ -98,38 +116,29 @@ export function editorOf(app: App, file: TFile): MarkdownView | null {
  * Only image links change; an ordinary link to the same page stays. Returns how many links changed.
  */
 export async function replaceImageUrls(app: App, file: TFile, map: Map<string, string>): Promise<number> {
-	const edit = (text: string): { text: string; count: number; changes: Array<{ from: number; to: number; text: string }> } => {
-		const changes: Array<{ from: number; to: number; text: string }> = [];
-		for (const link of findImageLinks(text)) {
+	const edits = (text: string) =>
+		findImageLinks(text).flatMap((link) => {
 			const next = map.get(writtenTarget(link));
-			if (next) changes.push({ from: link.from, to: link.to, text: serialize(link, link, next) });
-		}
-		let out = text;
-		for (const c of changes.slice().reverse()) out = out.slice(0, c.from) + c.text + out.slice(c.to);
-		return { text: out, count: changes.length, changes };
-	};
-	const view = editorOf(app, file);
+			return (next && planEdit(text, link, link, next)) || [];
+		});
+	const view = editorOf(app, file.path);
 	if (view) {
-		const editor = view.editor;
-		const { changes } = edit(editor.getValue());
-		if (changes.length) {
-			editor.transaction({
-				changes: changes.map((c) => ({ from: editor.offsetToPos(c.from), to: editor.offsetToPos(c.to), text: c.text })),
-			});
-		}
+		const { editor } = view;
+		const changes = edits(editor.getValue()).map((c) => ({ from: editor.offsetToPos(c.from), to: editor.offsetToPos(c.to), text: c.insert }));
+		if (changes.length) editor.transaction({ changes });
 		return changes.length;
 	}
 	let count = 0;
 	await app.vault.process(file, (data) => {
-		const r = edit(data);
-		count = r.count;
-		return r.text;
+		const changes = edits(data);
+		count = changes.length;
+		return changes.reduceRight((out, c) => out.slice(0, c.from) + c.insert + out.slice(c.to), data);
 	});
 	return count;
 }
 
 /** "Check image links in this note": lists links that cannot display, and fixes GitHub page links. */
-export class LinkCheckModal extends Modal {
+export class LinkCheckModal extends StudioModal {
 	private listEl!: HTMLDivElement;
 	private statusEl!: HTMLDivElement;
 	private buttons!: HTMLDivElement;
@@ -158,7 +167,7 @@ export class LinkCheckModal extends Modal {
 	}
 
 	private async noteText(): Promise<string> {
-		const view = editorOf(this.app, this.file);
+		const view = editorOf(this.app, this.file.path);
 		return view ? view.editor.getValue() : await this.app.vault.cachedRead(this.file);
 	}
 

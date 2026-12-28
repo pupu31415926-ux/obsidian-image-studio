@@ -1,7 +1,9 @@
-import { FileSystemAdapter, TFile, normalizePath, requestUrl } from "obsidian";
-import { t, tf } from "./i18n";
+import { Platform, TFile } from "obsidian";
+import { type Source, release } from "./canvas/paint";
+import { t } from "./i18n";
 import { type ImageLink, isImagePath, writtenTarget } from "./links";
 import type ImageStudioPlugin from "./main";
+import { download, sniffMime } from "./request";
 
 /** An edited picture, encoded and ready to be saved. */
 export interface EditedImage {
@@ -35,14 +37,6 @@ export function baseName(target: string): string {
 
 export type OutputFormatSetting = "keep" | "png" | "jpeg" | "webp";
 
-/** JPEG or WebP, told from the first bytes of a file (many image hosts use addresses without an extension). */
-function sniffMime(data: ArrayBuffer): string {
-	const b = new Uint8Array(data, 0, Math.min(12, data.byteLength));
-	if (b[0] === 0xff && b[1] === 0xd8) return "image/jpeg";
-	if (String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP") return "image/webp";
-	return "";
-}
-
 /**
  * Format of an edited image. "keep": JPEG and WebP stay as they are, everything else (PNG, GIF, SVG,
  * BMP…) becomes PNG. Otherwise the chosen format. `mime` is what the file turned out to be; it
@@ -73,39 +67,76 @@ export function editedName(target: string, ext: string): string {
 	return `${base}-edit-${Date.now().toString(36).slice(-5)}.${ext}`;
 }
 
-/** Decode image bytes (any format the browser knows) into a full-size canvas. */
-export async function decodePicture(doc: Document, data: ArrayBuffer): Promise<HTMLCanvasElement> {
-	const url = URL.createObjectURL(new Blob([data]));
+// ── loading ────────────────────────────────────────────────────────────
+
+/** A picture at full size (or as large as can be edited here), decoded. Hand it to `release` when done. */
+export interface LoadedPicture {
+	source: Source;
+	/** Its file type, "" if not known. */
+	mime: string;
+	/** It was too large and is loaded at a smaller size. */
+	reduced: boolean;
+}
+
+/**
+ * The most pixels a picture may have to be edited. Browsers fail without a word beyond their limits (a
+ * canvas on an iPhone holds 16.7 million pixels and just stays empty above that), so a larger picture
+ * is loaded smaller, and the editor says so.
+ */
+const maxPixels = (): number => (Platform.isMobile ? 16_777_216 : 100_000_000);
+const MAX_SIDE = 16_000;
+
+/** By how much a picture of this size has to be scaled down to be edited (1: not at all). */
+export function scaleToLimits(w: number, h: number, pixels: number, side = MAX_SIDE): number {
+	return Math.min(1, side / Math.max(w, h), Math.sqrt(pixels / (w * h)));
+}
+
+/** Decode image bytes (any format the browser knows). */
+export async function decodePicture(doc: Document, data: ArrayBuffer): Promise<LoadedPicture> {
+	const mime = sniffMime(data);
+	const win = (doc.defaultView ?? window);
+	const blob = new win.Blob([data], mime ? { type: mime } : {});
+	const url = win.URL.createObjectURL(blob);
 	try {
-		const el = doc.createElement("img");
-		el.src = url;
-		await el.decode();
-		return drawToCanvas(doc, el, el.naturalWidth, el.naturalHeight);
+		// an <img> tells the size (turned the way the camera was held) before the pixels are decoded
+		const img = doc.createElement("img");
+		await new Promise<void>((resolve, reject) => {
+			img.onload = () => resolve();
+			img.onerror = () => reject(new Error(t("reasonNotImage")));
+			img.src = url;
+		});
+		return await decodeElement(doc, img, blob, mime);
 	} finally {
-		window.setTimeout(() => URL.revokeObjectURL(url), 0);
+		win.URL.revokeObjectURL(url);
 	}
 }
 
-function drawToCanvas(doc: Document, src: CanvasImageSource, w: number, h: number): HTMLCanvasElement {
+async function decodeElement(doc: Document, img: HTMLImageElement, blob: Blob | null, mime: string): Promise<LoadedPicture> {
+	const win = (doc.defaultView ?? window);
+	const [nw, nh] = [img.naturalWidth || 300, img.naturalHeight || 150];
+	const k = scaleToLimits(nw, nh, maxPixels());
+	const [w, h] = [Math.max(1, Math.round(nw * k)), Math.max(1, Math.round(nh * k))];
+	try {
+		// decoded away from the main thread, and freed at once when it is closed
+		const size: ImageBitmapOptions = k < 1 ? { resizeWidth: w, resizeHeight: h, resizeQuality: "high" } : {};
+		const source = await win.createImageBitmap(blob ?? img, { imageOrientation: "from-image", ...size });
+		if (source.width === w && source.height === h) return { source, mime, reduced: k < 1 };
+		source.close(); // (an older browser that ignores the orientation)
+	} catch {
+		/* SVG, for one, can't be made into a bitmap */
+	}
+	return { source: drawToCanvas(doc, img, w, h), mime, reduced: k < 1 };
+}
+
+export function drawToCanvas(doc: Document, src: CanvasImageSource, w: number, h: number): HTMLCanvasElement {
 	const canvas = doc.createElement("canvas");
 	canvas.width = Math.max(1, w);
 	canvas.height = Math.max(1, h);
 	const ctx = canvas.getContext("2d");
 	if (!ctx) throw new Error("Canvas 2D is not available");
+	ctx.imageSmoothingQuality = "high";
 	ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
 	return canvas;
-}
-
-/** A picture at full size, and its file type when that is JPEG or WebP. */
-export interface LoadedPicture {
-	canvas: HTMLCanvasElement;
-	mime: string;
-}
-
-/** Download an online image (Obsidian's requestUrl is not limited by CORS, unlike reading an <img>). */
-export async function fetchPicture(doc: Document, url: string): Promise<LoadedPicture> {
-	const res = await requestUrl({ url: downloadUrl(url) });
-	return { canvas: await decodePicture(doc, res.arrayBuffer), mime: sniffMime(res.arrayBuffer) };
 }
 
 /** The vault file an image link points to, or null. */
@@ -127,32 +158,36 @@ export function isPicture(plugin: ImageStudioPlugin, link: ImageLink, sourcePath
 }
 
 /**
- * Load the picture of a link into a canvas at full size: online images are downloaded, vault images
- * read from the file (or taken from the displayed <img> when there is one).
+ * Load the picture of a link: online images are downloaded, vault images read from the file (or taken
+ * from the displayed <img> when there is no file for the link).
  */
-export async function loadPicture(
-	plugin: ImageStudioPlugin,
-	link: ImageLink,
-	sourcePath: string,
-	img: HTMLImageElement | null,
-	doc: Document,
-): Promise<LoadedPicture> {
-	if (isRemote(link.target)) return fetchPicture(doc, link.target);
-	if (img && img.isConnected) {
-		if (!img.complete || !img.naturalWidth) await img.decode();
-		if (img.naturalWidth) return { canvas: drawToCanvas(doc, img, img.naturalWidth, img.naturalHeight), mime: "" };
-	}
+export async function loadPicture(plugin: ImageStudioPlugin, link: ImageLink, sourcePath: string, img: HTMLImageElement | null, doc: Document): Promise<LoadedPicture> {
+	if (isRemote(link.target)) return decodePicture(doc, await download(downloadUrl(link.target)));
 	const file = vaultFileOf(plugin, link, sourcePath);
-	if (!file) throw new Error(t("notFound"));
-	const data = await plugin.app.vault.readBinary(file);
-	return { canvas: await decodePicture(doc, data), mime: sniffMime(data) };
+	if (file) return decodePicture(doc, await plugin.app.vault.readBinary(file));
+	if (!img?.isConnected) throw new Error(t("notFound"));
+	if (!img.complete) await img.decode();
+	return decodeElement(doc, img, null, "");
 }
+
+// ── writing ────────────────────────────────────────────────────────────
 
 /** A canvas as PNG (for the clipboard, which only takes PNG). */
 export function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
 	return new Promise<Blob>((resolve, reject) =>
 		canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Export failed"))), "image/png"),
 	);
+}
+
+/** Copy a picture that is not being edited, at full size. */
+export async function copyPicture(doc: Document, picture: LoadedPicture): Promise<void> {
+	const canvas = drawToCanvas(doc, picture.source, picture.source.width, picture.source.height);
+	try {
+		await copyCanvas(canvas);
+	} finally {
+		release(canvas);
+		release(picture.source);
+	}
 }
 
 /** Copy a canvas to the clipboard as a PNG image. */
@@ -172,49 +207,10 @@ export interface ExportOptions {
 	maxEdge: number;
 }
 
-/** Shrink so that the longest side is at most `maxEdge` (halving first, for a sharp result). */
-export function limitSize(canvas: HTMLCanvasElement, maxEdge: number): HTMLCanvasElement {
-	const long = Math.max(canvas.width, canvas.height);
-	if (!maxEdge || long <= maxEdge) return canvas;
-	const doc = canvas.ownerDocument;
-	const k = maxEdge / long;
-	const tw = Math.max(1, Math.round(canvas.width * k));
-	const th = Math.max(1, Math.round(canvas.height * k));
-	let cur = canvas;
-	while (cur.width / 2 >= tw && cur.height / 2 >= th) {
-		const half = doc.createElement("canvas");
-		half.width = Math.round(cur.width / 2);
-		half.height = Math.round(cur.height / 2);
-		const hctx = half.getContext("2d")!;
-		hctx.imageSmoothingQuality = "high";
-		hctx.drawImage(cur, 0, 0, half.width, half.height);
-		cur = half;
-	}
-	const out = doc.createElement("canvas");
-	out.width = tw;
-	out.height = th;
-	const ctx = out.getContext("2d")!;
-	ctx.imageSmoothingQuality = "high";
-	ctx.drawImage(cur, 0, 0, tw, th);
-	return out;
-}
-
-/** Encode the edited picture with the chosen format, quality and size limit. */
-export async function encodePicture(canvas: HTMLCanvasElement, opts: ExportOptions): Promise<EditedImage> {
-	let out = limitSize(canvas, opts.maxEdge);
-	if (opts.mime === "image/jpeg") {
-		// JPEG has no transparency: put transparent parts on white instead of black
-		const flat = out.ownerDocument.createElement("canvas");
-		flat.width = out.width;
-		flat.height = out.height;
-		const ctx = flat.getContext("2d")!;
-		ctx.fillStyle = "#fff";
-		ctx.fillRect(0, 0, flat.width, flat.height);
-		ctx.drawImage(out, 0, 0);
-		out = flat;
-	}
+/** Encode the finished picture with the chosen format and quality. */
+export async function encodeCanvas(canvas: HTMLCanvasElement, opts: ExportOptions): Promise<EditedImage> {
 	const blob = await new Promise<Blob>((resolve, reject) =>
-		out.toBlob((b) => (b ? resolve(b) : reject(new Error("Export failed"))), opts.mime, opts.quality),
+		canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Export failed"))), opts.mime, opts.quality),
 	);
 	// a browser without an encoder for the format falls back to PNG
 	const mime = blob.type || opts.mime;
@@ -222,68 +218,21 @@ export async function encodePicture(canvas: HTMLCanvasElement, opts: ExportOptio
 	return { data: await blob.arrayBuffer(), mime, ext };
 }
 
-interface PicGoResponse {
-	success?: boolean;
-	result?: unknown;
-	message?: string;
-	msg?: string;
+/** Save an edited vault image next to the original. Returns the link target to use. */
+export async function saveBeside(plugin: ImageStudioPlugin, link: ImageLink, image: EditedImage, name: string, sourcePath: string): Promise<string> {
+	const original = vaultFileOf(plugin, link, sourcePath);
+	if (!original) throw new Error(t("notFound"));
+	const folder = original.parent && !original.parent.isRoot() ? `${original.parent.path}/` : "";
+	await plugin.app.vault.createBinary(`${folder}${name}`, image.data);
+	return retargetText(link, name);
 }
 
-/** The upload address for what was typed in the settings: `127.0.0.1:36677` is enough. */
-export function uploadEndpoint(server: string): string {
-	const s = server.trim();
-	try {
-		const url = new URL(/^https?:\/\//i.test(s) ? s : `http://${s}`);
-		if (url.pathname === "/") url.pathname = "/upload";
-		return url.href;
-	} catch {
-		return s;
-	}
-}
-
-/**
- * Upload through the PicGo / PicList server running on this computer, so the user's own image-host
- * settings are used and no credentials are stored in Obsidian. Returns the new image URL.
- */
-export async function uploadWithPicGo(plugin: ImageStudioPlugin, image: EditedImage, fileName: string): Promise<string> {
-	const adapter = plugin.app.vault.adapter;
-	if (!(adapter instanceof FileSystemAdapter)) throw new Error(t("desktopOnly"));
-	const pluginDir = plugin.manifest.dir ?? `${plugin.app.vault.configDir}/plugins/${plugin.manifest.id}`;
-	const dir = normalizePath(`${pluginDir}/upload-tmp`);
-	if (!(await adapter.exists(dir))) await adapter.mkdir(dir);
-	const rel = normalizePath(`${dir}/${fileName}`);
-	await adapter.writeBinary(rel, image.data);
-	try {
-		let res;
-		try {
-			res = await requestUrl({
-				url: uploadEndpoint(plugin.settings.picgoServer),
-				method: "POST",
-				contentType: "application/json",
-				body: JSON.stringify({ list: [adapter.getFullPath(rel)] }),
-				throw: false,
-			});
-		} catch {
-			throw new Error(t("picgoUnreachable"));
-		}
-		let body: PicGoResponse | null = null;
-		try {
-			body = res.json as PicGoResponse;
-		} catch {
-			/* not JSON */
-		}
-		const url = Array.isArray(body?.result) ? (body.result[0] as unknown) : undefined;
-		if (res.status >= 400 || !body?.success || typeof url !== "string" || !url) {
-			throw new Error(tf("uploadFailed", body?.message || body?.msg || `HTTP ${res.status}`));
-		}
-		return url;
-	} finally {
-		try {
-			await adapter.remove(rel);
-		} catch {
-			/* already gone */
-		}
-	}
+/** Save an edited picture where attachments go. Returns the link target to use in place of an online address. */
+export async function saveAsAttachment(plugin: ImageStudioPlugin, link: ImageLink, image: EditedImage, name: string, sourcePath: string): Promise<string> {
+	const { app } = plugin;
+	const file = await app.vault.createBinary(await app.fileManager.getAvailablePathForAttachment(name, sourcePath), image.data);
+	const target = app.metadataCache.fileToLinktext(file, sourcePath);
+	return link.kind === "md" ? encodeURI(target) : target;
 }
 
 /** The written path / URL of a link (without <…>), and the same with its file name replaced. */

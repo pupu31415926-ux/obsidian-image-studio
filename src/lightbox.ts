@@ -190,6 +190,11 @@ export class Lightbox {
 		this.load();
 	}
 
+	/** A window is going away. */
+	closeIn(doc: Document): void {
+		if (this.el?.ownerDocument === doc) this.close();
+	}
+
 	close(): void {
 		this.cleanup.forEach((f) => f());
 		this.cleanup = [];

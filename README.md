@@ -28,7 +28,7 @@ Hover an image to show the toolbar at its top-left corner (Obsidian's own image 
 The pencil button (also in the ⋯ menu) opens an editor:
 
 - **Crop** (C): the crop box starts as the whole picture; drag its edges or corners, drag inside it to move it, or drag on the picture to draw a new one. Pick a fixed proportion (original, 1:1, 4:3, 16:9) or hold Shift. Enter crops, Esc cancels.
-- **Rotate** left / right, **flip**. Works while cropping too.
+- **Rotate** left / right, **flip**. Works while cropping too. Annotations go along and can still be changed afterwards; texts and numbers stay upright.
 - Annotate with **arrows** (A), **boxes** (R), **ellipses** (O), a **pen** (P), a see-through **highlighter** (H), **text** (T), **numbered steps** ① ② ③ (N, numbered automatically) and **mosaic** (M) to hide details — drag a rectangle, or switch to the mosaic **brush** and paint over what to hide (press M again to switch). Seven colors and three sizes. Hold Shift for straight lines, squares, circles and 15° arrow angles.
 - **Text** can have several lines (Shift+Enter) and a filled background (the button next to the sizes). It uses a font that suits Chinese, Japanese and Korean too.
 - **Adjust** what you drew: the shape you just drew stays selected; drag its handles to resize it (Shift keeps the proportion) or an arrow's ends to move them; the arrow keys nudge it (Shift: 10 steps). **Select** (V) any annotation to move it, recolor it, resize it or delete it (Delete). Double-click a text to change it.
@@ -40,9 +40,9 @@ The pencil button (also in the ⋯ menu) opens an editor:
 Saving never overwrites the original. The edited picture is saved as a new image named `<name>-edit-xxxxx` and the link is pointed at it, keeping alignment, caption and width:
 
 - **Images in your vault** are saved next to the original.
-- **Online images** (`![](https://…)`, for example an image-hosting repository on GitHub) are uploaded through **PicGo** or **PicList** running on your computer, with the image host you already set up there. The plugin never sees your token. Turn on PicGo's server (PicGo → Settings → Server, default port 36677; `127.0.0.1:36677` is enough as its address in the settings). Links to a GitHub page (`github.com/…/blob/…`) are downloaded from `raw.githubusercontent.com`.
+- **Online images** (`![](https://…)`, for example an image-hosting repository on GitHub) are uploaded through **PicGo** or **PicList** running on your computer, with the image host you already set up there. The plugin never sees your token. Turn on PicGo's server (PicGo → Settings → Server, default port 36677; `127.0.0.1:36677` is enough as its address in the settings). Links to a GitHub page (`github.com/…/blob/…`) are downloaded from `raw.githubusercontent.com`. If the upload fails, your work stays open: try again, or save the picture in your vault instead.
 
-By default JPEG and WebP stay JPEG and WebP (also when the address has no extension) and other formats are saved as PNG. In settings you can choose the format (PNG, JPEG, WebP), the JPEG / WebP quality and a maximum size (longest side), so uploads to your image host stay small. Uploading online images needs the desktop app.
+By default JPEG and WebP stay JPEG and WebP (also when the address has no extension) and other formats are saved as PNG. In settings you can choose the format (PNG, JPEG, WebP), the JPEG / WebP quality and a maximum size (longest side), so uploads to your image host stay small. Uploading online images needs the desktop app; on a phone or tablet the edited picture can be saved in your vault instead.
 
 ### Side by side
 Put several images on one line, separated by spaces:
@@ -93,7 +93,8 @@ The parts after the file name are `[alignment] | [caption] | [width]`, each opti
 - In Live Preview, captions are not shown for external images (`![](https://…)`), because Obsidian gives them no container. They are shown in Reading view and in PDF exports.
 - Text wrap in Live Preview uses floating images inside the editor. Clicking or moving the cursor right next to a wrapped image can be slightly off. Reading view and PDF exports are not affected.
 - Other Markdown apps show the alignment and caption words as the image's alt text.
-- The image editor works with raster images (PNG, JPEG, WebP, GIF, BMP). Animated GIFs keep only the first frame. SVG images are saved as PNG.
+- The image editor works with raster images (PNG, JPEG, WebP, GIF, BMP). Animated GIFs keep only the first frame. SVG images are saved as PNG. Pictures above 100 megapixels (16.7 on phones and tablets) are edited at a smaller size, and the editor says so.
+- When the plugin can't tell for certain which link in the note belongs to a picture (for example because another plugin shows the same picture twice), it says so and changes nothing.
 - A new edited image is created each time; the previous version stays in your vault or on your image host.
 
 ## Installation
@@ -108,24 +109,35 @@ The source is TypeScript in `src/`, bundled with esbuild:
 
 ```
 npm install
-npm run build   # type-check and build main.js
-npm run lint    # the same rules as Obsidian's plugin review
-npm test        # the code that rewrites links in notes
+npm run dev          # rebuild main.js on every change
+npm run build        # type-check and build main.js
+npm run lint         # the rules of Obsidian's plugin review
+npm run lint:review  # the same with the older version of the rules that the review runs
+npm test             # unit tests: links, geometry, requests, translations
+npm run test:e2e     # the built plugin in a real Chrome, with a stand-in for Obsidian (tests/e2e)
+npm run check        # all of the above
+npm run bump 1.2.3   # write a new version to every file that has it
 ```
 
-- `src/main.ts`: plugin, layout and captions
-- `src/overlay.ts`: resize handles and hover toolbar
-- `src/source.ts`: finding and rewriting an image's link in the note
-- `src/links.ts`: parsing and writing image links (tests in `tests/`)
-- `src/cursor.ts`: commands for the image at the cursor
-- `src/editor.ts`, `src/edit-image.ts`: image editor; loading, encoding and uploading pictures
-- `src/broken.ts`, `src/link-check.ts`: notice for images that fail to load; link check
-- `src/settings.ts`: settings page
-- `src/lightbox.ts`: full-size viewer
-- `src/i18n.ts`, `src/locales/`: interface languages (one file per language; English is the fallback)
-- `styles.css`: all styling
+How it works, from the page to the note and back:
 
-Publishing a GitHub release builds and attaches `main.js`, `manifest.json` and `styles.css` automatically (`.github/workflows/release.yml`).
+| | |
+| --- | --- |
+| `main.ts` | what the plugin listens to, in which windows, and who is told |
+| `watcher.ts` | hands over exactly the pictures that a change of the page concerns, before the browser draws them |
+| `layout.ts`, `decorator.ts` | how a picture sits in its line; alignment, rows and captions |
+| `source.ts` | which link in the note belongs to a picture |
+| `links.ts` | reads and writes image links; reads a note in one pass, following Markdown's block structure |
+| `write.ts` | holds on to a link while the note changes, and edits it through the editor or the vault |
+| `overlay.ts`, `pictures.ts`, `dialogs.ts`, `cursor.ts` | toolbar and handles; what they do; size and caption dialogs; commands |
+| `editor.ts`, `canvas/` | the image editor: `geometry` and `objects` (pure functions), `history`, `paint` (owns all picture memory), `controls` |
+| `edit-image.ts`, `upload.ts`, `request.ts` | loading and encoding; PicGo; requests with time limits and retries |
+| `broken.ts`, `link-check.ts` | notices for pictures that fail to load; link check |
+| `lightbox.ts`, `settings.ts`, `i18n.ts`, `locales/`, `debug.ts` | viewer, settings, languages (English is the fallback), debug info |
+
+Three rules hold it together: a change by the plugin never wakes the plugin; a link is only written when it is certain which one it is, and the result is read again before it is written; the edited picture exists once in memory, everything done to it is a list of steps.
+
+Publishing a GitHub release builds and attaches `main.js`, `manifest.json` and `styles.css` automatically (`.github/workflows/release.yml`), after the review rules and the unit tests have passed. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Privacy
 
@@ -156,7 +168,7 @@ The plugin collects no data and sends nothing anywhere except as described here.
 
 **编辑图片**：点工具栏的铅笔按钮（「更多」菜单里也有）打开编辑器：
 - 裁剪（C）：裁剪框一开始是整张图，拖动边框或四角调整，拖动框内可移动，在图片上拖动可重新框选；可固定比例（原比例、1:1、4:3、16:9），或按住 Shift 保持比例。回车确定，Esc 取消。
-- 向左 / 向右旋转、水平翻转，裁剪时也可以使用。
+- 向左 / 向右旋转、水平翻转，裁剪时也可以使用。标注会跟着一起转，之后仍可修改；文字和序号始终保持正向。
 - 标注：箭头（A）、方框（R）、椭圆（O）、画笔（P）、半透明的荧光笔（H）、文字（T）、序号 ①②③（N，自动编号）、马赛克（M，用来遮挡信息；可以拖动框选，也可以切换为画笔马赛克自由涂抹，再按一次 M 切换），7 种颜色、3 种粗细。按住 Shift 可画直线、正方形、正圆，箭头按 15° 吸附角度。
 - 文字可以多行（Shift+Enter 换行），也可以加底色（粗细旁边的按钮）；使用适合中文、日文、韩文的字体。
 - 调整：刚画好的标注保持选中，拖动控制点可调整大小（按住 Shift 保持比例），箭头可拖动两端；方向键微移（按住 Shift 移动 10 步）。选择（V）任意标注可拖动、改颜色、改粗细或按 Delete 删除；双击文字可修改。
@@ -167,9 +179,9 @@ The plugin collects no data and sends nothing anywhere except as described here.
 
 保存时不会覆盖原图，而是另存为新图片（文件名为「原名-edit-xxxxx」），并把链接改指向新图片，对齐方式、图注和宽度保持不变：
 - **库内图片**：保存在原图旁边。
-- **网络图片**（`![](https://…)`，例如放在 GitHub 仓库里的图床）：通过本机运行的 **PicGo** 或 **PicList** 上传，使用你在其中已经配置好的图床，插件不接触你的 Token。需要在 PicGo 中开启 Server（PicGo 设置 → 设置 Server，默认端口 36677；插件设置里的地址只填 `127.0.0.1:36677` 也可以）。指向 GitHub 网页的链接（`github.com/…/blob/…`）会自动改为从 `raw.githubusercontent.com` 下载。
+- **网络图片**（`![](https://…)`，例如放在 GitHub 仓库里的图床）：通过本机运行的 **PicGo** 或 **PicList** 上传，使用你在其中已经配置好的图床，插件不接触你的 Token。需要在 PicGo 中开启 Server（PicGo 设置 → 设置 Server，默认端口 36677；插件设置里的地址只填 `127.0.0.1:36677` 也可以）。指向 GitHub 网页的链接（`github.com/…/blob/…`）会自动改为从 `raw.githubusercontent.com` 下载。上传失败时编辑内容不会丢：可以重试，也可以改为保存到库里。
 
-默认情况下 JPEG、WebP 保存后仍是原格式（图片地址没有扩展名时也一样），其他格式保存为 PNG。在设置中可以选择保存格式（PNG、JPEG、WebP）、JPEG / WebP 质量和最大尺寸（最长边），让上传到图床的文件更小。上传网络图片需要使用桌面版。
+默认情况下 JPEG、WebP 保存后仍是原格式（图片地址没有扩展名时也一样），其他格式保存为 PNG。在设置中可以选择保存格式（PNG、JPEG、WebP）、JPEG / WebP 质量和最大尺寸（最长边），让上传到图床的文件更小。上传网络图片需要使用桌面版；在手机和平板上，可以把编辑后的图片保存到库里。
 
 **多图并排**：把几张图写在同一行，用空格隔开，例如 `![[a.png|图一|300]] ![[b.png|图二|300]]`。它们会排成一排，每张图下面显示各自的图注；总宽超出时自动等比缩小，仍保持一行。给同一行的图片设置相同的高度即可整齐对齐。
 
@@ -189,7 +201,8 @@ The plugin collects no data and sends nothing anywhere except as described here.
 - 实时预览中，外链图片（`![](https://…)`）不显示图注，因为 Obsidian 没有给它们套容器；阅读模式和导出的 PDF 中可以正常显示。
 - 实时预览里的文字环绕基于浮动排版，紧挨着环绕图片点击或移动光标时，位置可能略有偏差；阅读模式和 PDF 不受影响。
 - 在其他 Markdown 软件里，对齐方式和图注文字会显示为图片的替代文字。
-- 图片编辑器支持位图（PNG、JPEG、WebP、GIF、BMP）；动图只保留第一帧，SVG 会保存为 PNG。
+- 图片编辑器支持位图（PNG、JPEG、WebP、GIF、BMP）；动图只保留第一帧，SVG 会保存为 PNG。超过 1 亿像素（手机和平板为 1670 万）的图片会缩小后再编辑，并给出提示。
+- 无法确定图片对应笔记里哪个链接时（例如其他插件把同一张图又显示了一遍），插件会提示并且不做任何修改。
 - 每次编辑都会生成一张新图片，旧版本仍保留在库或图床中。
 
 插件不收集任何数据，除下面所列以外不向任何地方发送内容。只有在你操作时才会联网：

@@ -5,7 +5,7 @@ import { isRemote } from "./edit-image";
 import { t, tf } from "./i18n";
 import { githubPictureUrl } from "./link-check";
 import type ImageStudioPlugin from "./main";
-import { cmOf } from "./source";
+import { cmOf } from "./write";
 
 /** A notice in an editor: after the link that ends at `pos`. */
 interface Spot {
@@ -45,6 +45,9 @@ export class BrokenImages {
 	/** Register with the plugin's `registerEditorExtension`. */
 	readonly extension: Extension;
 	private field: StateField<DecorationSet>;
+	/** Editors that show notices now. */
+	private showing = new Set<EditorView>();
+	private timers = new Map<EditorView, { win: Window; id: number }>();
 
 	constructor(private plugin: ImageStudioPlugin) {
 		const notices = (spots: Spot[]) =>
@@ -74,7 +77,12 @@ export class BrokenImages {
 
 	/** Show the notice for a failed picture. */
 	mark(img: HTMLImageElement): void {
-		if (!this.plugin.settings.showBroken || inEditorText(img)) return; // editors: see syncEditors
+		if (!this.plugin.settings.showBroken || this.stopped) return;
+		if (inEditorText(img)) {
+			const cm = EditorView.findFromDOM(img.closest<HTMLElement>(".cm-editor") ?? img);
+			if (cm) this.syncSoon(cm);
+			return;
+		}
 		const src = img.getAttribute("src") ?? "";
 		if (!isRemote(src) || this.boxOf(img)) return;
 		img.classList.add("nis-broken-img");
@@ -86,32 +94,73 @@ export class BrokenImages {
 	unmark(img: HTMLImageElement): void {
 		img.classList.remove("nis-broken-img");
 		this.boxOf(img)?.remove();
+		const cm = Array.from(this.showing).find((v) => v.dom.contains(img));
+		if (cm) this.syncSoon(cm);
+	}
+
+	/** The text of an editor changed: a notice may have lost its link. */
+	edited(cm: EditorView): void {
+		if (this.showing.has(cm)) this.syncSoon(cm);
+	}
+
+	/** Pictures came or went on a page (scrolling, the cursor entering a link…). */
+	pageChanged(doc: Document): void {
+		for (const cm of this.showing) {
+			if (!cm.dom.isConnected) this.showing.delete(cm);
+			else if (cm.dom.ownerDocument === doc) this.syncSoon(cm);
+		}
+	}
+
+	/** Not at once: an editor can't be changed while it is changing. */
+	private syncSoon(cm: EditorView): void {
+		const win = cm.dom.ownerDocument.defaultView;
+		if (!win || this.timers.has(cm)) return;
+		const id = win.setTimeout(() => {
+			this.timers.delete(cm);
+			if (cm.dom.isConnected) this.sync(cm);
+		}, 50);
+		this.timers.set(cm, { win, id });
+	}
+
+	private stopped = false;
+	stop(): void {
+		this.stopped = true;
+		this.timers.forEach(({ win, id }) => win.clearTimeout(id));
+		this.timers.clear();
+		this.showing.clear();
 	}
 
 	/** Bring the notices in every Live Preview editor in line with the pictures that failed there. */
 	syncEditors(): void {
-		for (const leaf of this.plugin.app.workspace.getLeavesOfType("markdown")) {
-			const cm = leaf.view instanceof MarkdownView && leaf.view.getMode() === "source" ? cmOf(leaf.view) : null;
-			const shown = cm?.state.field(this.field, false);
-			if (!cm || !shown) continue;
-			const spots = new Map<number, string>();
-			const imgs = Array.from(cm.contentDOM.querySelectorAll("img")).filter((i) => inEditorText(i));
-			for (const img of this.plugin.settings.showBroken ? imgs : []) {
-				const link = hasFailed(img) ? this.plugin.resolver.linkInEditor(img) : null;
-				if (link) spots.set(link.to, img.getAttribute("src") ?? "");
-				img.classList.toggle("nis-broken-img", !!link);
-			}
-			const before = new Map<number, string>();
-			const { from: top, to: bottom } = cm.viewport;
-			for (const it = shown.iter(); it.value; it.next()) {
-				const { src } = (it.value.spec as { widget: NoticeWidget }).widget;
-				before.set(it.from, src);
-				// pictures scrolled out of view are not in the document: keep their notices
-				if (this.plugin.settings.showBroken && (it.from < top || it.from > bottom)) spots.set(it.from, src);
-			}
-			if (before.size === spots.size && Array.from(spots).every(([pos, src]) => before.get(pos) === src)) continue;
-			cm.dispatch({ effects: setSpots.of(Array.from(spots, ([pos, src]) => ({ pos, src }))) });
+		for (const { view } of this.plugin.app.workspace.getLeavesOfType("markdown")) {
+			const cm = view instanceof MarkdownView && view.getMode() === "source" ? cmOf(view) : null;
+			if (cm) this.sync(cm);
 		}
+	}
+
+	private sync(cm: EditorView): void {
+		const shown = cm.state.field(this.field, false);
+		if (!shown) return;
+		const { showBroken } = this.plugin.settings;
+		const spots = new Map<number, string>();
+		for (const img of cm.contentDOM.querySelectorAll("img")) {
+			if (!inEditorText(img)) continue;
+			const link = showBroken && hasFailed(img) ? this.plugin.resolver.linkInEditor(img) : null;
+			if (link) spots.set(link.to, img.getAttribute("src") ?? "");
+			if (img.classList.contains("nis-broken-img") !== !!link) this.plugin.quietly(img.ownerDocument, () => img.classList.toggle("nis-broken-img", !!link));
+		}
+		const before = new Map<number, string>();
+		const { from: top, to: bottom } = cm.viewport;
+		for (const it = shown.iter(); it.value; it.next()) {
+			const { src } = (it.value.spec as { widget: NoticeWidget }).widget;
+			before.set(it.from, src);
+			// pictures scrolled out of view are not in the document: keep their notices
+			if (showBroken && (it.from < top || it.from > bottom)) spots.set(it.from, src);
+		}
+		if (spots.size) this.showing.add(cm);
+		else this.showing.delete(cm);
+		if (before.size === spots.size && Array.from(spots).every(([pos, src]) => before.get(pos) === src)) return;
+		cm.dispatch({ effects: setSpots.of(Array.from(spots, ([pos, src]) => ({ pos, src }))) });
 	}
 
 	/** The failed picture nearest to its notice in an editor. */
@@ -153,6 +202,7 @@ export class BrokenImages {
 				fn();
 			});
 		};
+		const win = doc.defaultView ?? window;
 		const withPicture = (fn: (img: HTMLImageElement) => void) => () => {
 			const img = picture(box);
 			if (img) fn(img);
@@ -161,7 +211,7 @@ export class BrokenImages {
 		if (raw) button(t("fixRaw"), withPicture((img) => void this.fix(img, raw)), true);
 		button(t("retry"), withPicture((img) => this.retry(img)));
 		button(t("copyUrl"), () => {
-			void navigator.clipboard.writeText(src).then(() => new Notice(t("urlCopied")));
+			void win.navigator.clipboard.writeText(src).then(() => new Notice(t("urlCopied")));
 		});
 		button(t("openInBrowser"), () => window.open(src));
 		return box;
@@ -169,19 +219,19 @@ export class BrokenImages {
 
 	private retry(img: HTMLImageElement): void {
 		const src = img.getAttribute("src");
-		this.unmark(img);
-		// setting the attribute again starts a new request
-		if (src) img.setAttribute("src", src);
+		this.plugin.quietly(img.ownerDocument, () => {
+			this.unmark(img);
+			// setting the attribute again starts a new request
+			if (src) img.setAttribute("src", src);
+		});
 	}
 
 	private async fix(img: HTMLImageElement, url: string): Promise<void> {
-		const done = await this.plugin.resolver.update(img, (m) => m, url);
-		if (done == null) new Notice(t("notFound"));
-		else new Notice(tf("fixedN", { n: 1 }));
+		if (await this.plugin.pictures.updateImage(img, (m) => m, url)) new Notice(tf("fixedN", { n: 1 }));
 	}
 
 	/** Remove every notice (plugin unload, or the setting was turned off). Editors drop theirs by themselves. */
-	stripAll(doc: Document): void {
+	strip(doc: Document): void {
 		doc.querySelectorAll(".nis-broken-box").forEach((b) => {
 			if (!b.classList.contains("nis-broken-widget")) b.remove();
 		});

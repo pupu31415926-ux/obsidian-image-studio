@@ -437,6 +437,8 @@ body.nis-resizing * {
 }
 .nis-ed-group {
 	display: flex;
+	flex-wrap: wrap;
+	max-width: 100%;
 	align-items: center;
 	gap: 2px;
 	padding: 3px;
@@ -444,6 +446,15 @@ body.nis-resizing * {
 	background-color: var(--background-secondary);
 	border: 1px solid var(--background-modifier-border);
 	transition: opacity 120ms ease;
+}
+/* phones: all tools in one row, as wide as there is room */
+.is-mobile .nis-ed-tools {
+	flex-wrap: nowrap;
+	width: 100%;
+}
+.is-mobile .nis-ed-tools button.nis-ed-btn:not(#nis) {
+	flex: 1 1 24px;
+	min-width: 0;
 }
 .nis-ed-group.is-inactive {
 	opacity: 0.4;
@@ -837,7 +848,7 @@ body.nis-resizing * {
 	gap: 6px;
 }
 .nis-ed-status {
-	flex: 1;
+	flex: 1 1 260px; /* a line of its own where there is no room beside the buttons */
 	min-width: 0;
 	font-size: var(--font-ui-small);
 	color: var(--text-muted);
@@ -854,7 +865,10 @@ body.nis-resizing * {
 }
 .nis-ed-actions {
 	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
 	gap: 8px;
+	margin-left: auto;
 }
 
 /* ── Image link check ─────────────────────────────────────────── */

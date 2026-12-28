@@ -101,13 +101,13 @@ export class ImageOverlay {
 		}
 		sep();
 		btn("type", t("caption"), () => {
-			if (this.img) void this.plugin.editCaption(this.img);
+			if (this.img) void this.plugin.pictures.editCaption(this.img);
 		});
 		btn("pencil", t("edit"), () => {
-			if (this.img) void this.plugin.editImage(this.img);
+			if (this.img) void this.plugin.pictures.editImage(this.img);
 		});
 		btn("ruler", t("size"), () => {
-			if (this.img) this.plugin.editSize(this.img);
+			if (this.img) void this.plugin.pictures.editSize(this.img);
 		});
 		btn("more-horizontal", t("more"), (e) => this.openMenu(e));
 		this.el.appendChild(this.toolbar);
@@ -120,7 +120,7 @@ export class ImageOverlay {
 	}
 
 	destroy(): void {
-		this.stopTracking();
+		this.unfollow();
 		this.el.remove();
 	}
 
@@ -132,7 +132,7 @@ export class ImageOverlay {
 		const r = img.getBoundingClientRect();
 		if (r.width < 40 || r.height < 24) return;
 		if (img.ownerDocument !== this.el.ownerDocument) {
-			this.stopTracking(); // it follows the frames of the window it was in
+			this.unfollow();
 			img.ownerDocument.body.appendChild(this.el);
 		}
 		const changed = this.img !== img;
@@ -141,8 +141,10 @@ export class ImageOverlay {
 		this.handles.forEach((h) => h.classList.toggle("nis-hidden", !s.enableResize));
 		this.toolbar.classList.toggle("nis-hidden", !s.showToolbar);
 		this.position();
-		if (changed) void this.refreshState();
-		this.startTracking();
+		if (changed) {
+			void this.refreshState();
+			this.follow(img);
+		}
 	}
 
 	hide(): void {
@@ -150,42 +152,67 @@ export class ImageOverlay {
 		this.img = null;
 		this.el.classList.add("nis-hidden");
 		this.el.classList.remove("is-toolbar-outside");
-		this.stopTracking();
+		this.unfollow();
 	}
 
-	// Follow the image every frame: alignment changes, re-renders, Obsidian's own resize, typing above…
-	private raf = 0;
-	private lastRect = "";
-	private startTracking(): void {
-		if (this.raf) return;
-		const win = this.el.ownerDocument.defaultView ?? window;
-		const tick = () => {
-			this.raf = 0;
-			const img = this.img;
-			if (!img) return;
-			if (!img.isConnected) {
-				if (this.dragging) {
-					this.raf = win.requestAnimationFrame(tick);
-					return;
-				}
-				this.hide();
-				this.plugin.reacquire();
-				return;
-			}
-			const r = img.getBoundingClientRect();
-			const key = `${r.left.toFixed(1)},${r.top.toFixed(1)},${r.width.toFixed(1)},${r.height.toFixed(1)}`;
-			if (key !== this.lastRect) {
-				this.lastRect = key;
-				this.position();
-			}
-			this.raf = win.requestAnimationFrame(tick);
-		};
-		this.raf = win.requestAnimationFrame(tick);
+	/** Watches what can move the image. Nothing runs while the page stands still. */
+	private sizes: ResizeObserver | null = null;
+	private frame: { win: Window; id: number } | null = null;
+
+	/** Stay on the image when it moves: its own size, text above it, the pane, scrolling (see main). */
+	private follow(img: HTMLImageElement): void {
+		this.unfollow();
+		const win = img.ownerDocument.defaultView;
+		if (!win) return;
+		this.sizes = new win.ResizeObserver(() => this.moved());
+		this.sizes.observe(img);
+		for (const sel of [".cm-content, .markdown-preview-sizer", ".cm-scroller, .markdown-preview-view", ".workspace-leaf-content"]) {
+			const el = img.closest(sel);
+			if (el) this.sizes.observe(el);
+		}
 	}
-	private stopTracking(): void {
-		if (this.raf) (this.el.ownerDocument.defaultView ?? window).cancelAnimationFrame(this.raf);
-		this.raf = 0;
-		this.lastRect = "";
+
+	private unfollow(): void {
+		this.sizes?.disconnect();
+		this.sizes = null;
+		this.frame?.win.cancelAnimationFrame(this.frame.id);
+		this.frame = null;
+	}
+
+	/** The image may be somewhere else now: look once before the next frame is drawn. */
+	moved(): void {
+		if (!this.img || this.frame) return;
+		const win = this.img.ownerDocument.defaultView;
+		if (!win) return;
+		const id = win.requestAnimationFrame(() => {
+			this.frame = null;
+			this.position();
+		});
+		this.frame = { win, id };
+	}
+
+	/** After a change of the page: the image may have been replaced by a new one. */
+	check(): void {
+		if (!this.img) return;
+		if (this.img.isConnected) this.moved();
+		else if (!this.dragging) {
+			this.hide();
+			this.lostAt = Date.now();
+			this.plugin.reacquire();
+		}
+	}
+	/** When the image went away under the pointer; its replacement may still be loading. */
+	private lostAt = 0;
+	get justLost(): boolean {
+		return !this.img && Date.now() - this.lostAt < 2000;
+	}
+
+	/** A window is going away: don't stay in it. */
+	leave(doc: Document): void {
+		if (this.el.ownerDocument !== doc) return;
+		this.dragging = false;
+		this.hide();
+		this.el.remove();
 	}
 
 	/** Is the pointer over the image or any of our controls? */
@@ -280,18 +307,17 @@ export class ImageOverlay {
 		// Wrapping needs room for text: shrink a wide image to ~45% of the line.
 		let width: number | null | undefined;
 		if (next === "wrap-left" || next === "wrap-right") {
-			const max = this.plugin.maxWidthFor(img);
+			const max = this.plugin.pictures.maxWidthFor(img);
 			if (img.getBoundingClientRect().width > max * 0.6) width = Math.round((max * 0.45) / 10) * 10;
 		}
-		const ok = await this.plugin.updateImage(img, (m) =>
+		const ok = await this.plugin.pictures.updateImage(img, (m) =>
 			width ? { ...m, align: next, width, height: null } : { ...m, align: next },
 		);
-		if (ok) {
-			this.currentAlign = next;
-			for (const k of ALIGNS) this.alignBtns[k].classList.toggle("is-active", k === next);
-			this.plugin.decorator.applyOptimistic(img, { align: next });
-			window.requestAnimationFrame(() => this.position());
-		}
+		if (!ok) return;
+		this.currentAlign = next;
+		for (const k of ALIGNS) this.alignBtns[k].classList.toggle("is-active", k === next);
+		this.plugin.decorator.applyOptimistic(img, { align: next });
+		this.moved();
 	}
 
 	private openMenu(e: MouseEvent): void {
@@ -302,22 +328,22 @@ export class ImageOverlay {
 			i
 				.setTitle(t("fitWidth"))
 				.setIcon("move-horizontal")
-				.onClick(() => void this.plugin.commitWidth(img, Math.floor(this.plugin.maxWidthFor(img)))),
+				.onClick(() => void this.plugin.pictures.commitWidth(img, Math.floor(this.plugin.pictures.maxWidthFor(img)))),
 		);
 		menu.addItem((i) =>
 			i
 				.setTitle(t("resetSize"))
 				.setIcon("rotate-ccw")
-				.onClick(() => void this.plugin.commitWidth(img, null)),
+				.onClick(() => void this.plugin.pictures.commitWidth(img, null)),
 		);
 		menu.addSeparator();
-		menu.addItem((i) => i.setTitle(t("edit")).setIcon("pencil").onClick(() => void this.plugin.editImage(img)));
-		menu.addItem((i) => i.setTitle(t("zoom")).setIcon("maximize-2").onClick(() => this.plugin.openLightbox(img)));
-		menu.addItem((i) => i.setTitle(t("copyImage")).setIcon("image").onClick(() => this.plugin.copyImage(img)));
-		menu.addItem((i) => i.setTitle(t("copyLink")).setIcon("link").onClick(() => this.plugin.copyEmbed(img)));
-		menu.addItem((i) => i.setTitle(t("openTab")).setIcon("external-link").onClick(() => this.plugin.openOriginal(img)));
+		menu.addItem((i) => i.setTitle(t("edit")).setIcon("pencil").onClick(() => void this.plugin.pictures.editImage(img)));
+		menu.addItem((i) => i.setTitle(t("zoom")).setIcon("maximize-2").onClick(() => void this.plugin.pictures.openLightbox(img)));
+		menu.addItem((i) => i.setTitle(t("copyImage")).setIcon("image").onClick(() => void this.plugin.pictures.copyImage(img)));
+		menu.addItem((i) => i.setTitle(t("copyLink")).setIcon("link").onClick(() => void this.plugin.pictures.copyEmbed(img)));
+		menu.addItem((i) => i.setTitle(t("openTab")).setIcon("external-link").onClick(() => void this.plugin.pictures.openOriginal(img)));
 		menu.addSeparator();
-		menu.addItem((i) => i.setTitle(t("debug")).setIcon("bug").onClick(() => this.plugin.copyDebugInfo(img)));
+		menu.addItem((i) => i.setTitle(t("debug")).setIcon("bug").onClick(() => void this.plugin.pictures.copyDebugInfo(img)));
 		menu.showAtMouseEvent(e);
 	}
 
@@ -332,7 +358,7 @@ export class ImageOverlay {
 		const startX = e.clientX;
 		const startW = img.getBoundingClientRect().width;
 		const factor = this.plugin.decorator.resizeFactor(img);
-		const maxW = Math.max(s.minWidth, this.plugin.maxWidthFor(img));
+		const maxW = Math.max(s.minWidth, this.plugin.pictures.maxWidthFor(img));
 		const doc = img.ownerDocument;
 		const body = doc.body;
 		const inlineWidth = img.style.width;
@@ -369,7 +395,7 @@ export class ImageOverlay {
 			this.el.classList.remove("is-dragging");
 			handle.classList.remove("is-active");
 			if (!moved) return;
-			if (commit) void this.plugin.commitWidth(img, width);
+			if (commit) void this.plugin.pictures.commitWidth(img, width);
 			else {
 				img.classList.remove("nis-dragging-img");
 				img.setCssStyles({ width: inlineWidth });
