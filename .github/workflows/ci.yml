@@ -1,0 +1,49 @@
+# Checks every push and pull request: Obsidian's review rules, types, unit tests, the size of main.js,
+# and the built plugin in a real browser (Chrome is part of GitHub's Ubuntu image).
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run lint:review
+      - run: npm test
+      - run: npm run build
+      - name: main.js stays small
+        run: |
+          size=$(stat -c %s main.js)
+          echo "main.js: $size bytes"
+          test "$size" -lt 250000
+
+  browser:
+    runs-on: ubuntu-latest
+    env:
+      E2E_PACE: "3" # shared machines are slower than a desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:e2e

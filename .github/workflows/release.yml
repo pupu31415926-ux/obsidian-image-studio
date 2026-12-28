@@ -55,7 +55,12 @@ jobs:
         run: npm ci
 
       - name: Check with Obsidian's plugin review rules
-        run: npm run lint
+        run: |
+          npm run lint
+          npm run lint:review
+
+      - name: Test
+        run: npm test
 
       - name: Type-check and build main.js
         run: npm run build
